@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle, ArrowLeft, CalendarClock, CheckCircle2, ClipboardList, Clock, FolderKanban, History, Inbox, ListChecks, Plus, RotateCcw, ShieldCheck, Users
+  AlertTriangle, ArrowLeft, CalendarClock, CheckCircle2, Clock, FolderKanban, History, Inbox, ListChecks, Plus, RotateCcw, Users
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { useProject } from '../context/ProjectContext';
@@ -9,6 +9,7 @@ import { CustomSelect } from './common/CustomSelect';
 import { PremiumAnalytics } from './widgets/PremiumAnalytics';
 import { TeamWorkloadBalanceWidget } from './widgets/TeamWorkloadBalanceWidget';
 import { WeeklyTimesheetWidget } from './widgets/WeeklyTimesheetWidget';
+import { EmptyDashboard } from './widgets/EmptyDashboard';
 import { activityLabel } from '../lib/activityLabels';
 import { formatJalaliDate, formatJalaliDayMonth } from '../lib/dates';
 import { statusLabel } from '../lib/taskLabels';
@@ -145,29 +146,7 @@ export const DashboardView: React.FC = () => {
   const firstName = String(currentUser?.name || '').trim().split(/\s+/)[0] || '';
   const today = new Date();
 
-  if (!projects.length) {
-    return (
-      <div className="w-full space-y-6 text-start">
-        <PageHeader eyebrow={formatJalaliDate(today)} title={firstName ? `خوش آمدید، ${firstName}` : 'خوش آمدید'} description="این فضای کاری هنوز پروژه‌ای ندارد. با ساخت اولین پروژه، وظایف، تیم‌ها و گزارش‌ها از همین‌جا قابل پیگیری می‌شوند." />
-        <Panel className="max-w-2xl">
-          <div className="grid sm:grid-cols-3 gap-4">
-            {[
-              { icon: FolderKanban, title: 'پروژه بسازید', text: 'عنوان، موعد و تیم مسئول را مشخص کنید.' },
-              { icon: ClipboardList, title: 'وظایف را بچینید', text: 'کارها را به اعضا بسپارید و سررسید بگذارید.' },
-              { icon: ShieldCheck, title: 'پیشرفت را ببینید', text: 'عقب‌افتادگی‌ها و موانع خودکار اینجا می‌آیند.' },
-            ].map(step => (
-              <div key={step.title} className="space-y-2">
-                <span className="w-9 h-9 rounded-xl bg-[#E8F1FF] dark:bg-blue-500/10 text-blue-600 dark:text-blue-400 inline-flex items-center justify-center"><step.icon size={18} /></span>
-                <p className="text-sm font-bold text-slate-800 dark:text-slate-100">{step.title}</p>
-                <p className="text-xs leading-6 text-slate-500 dark:text-slate-400">{step.text}</p>
-              </div>
-            ))}
-          </div>
-          {canCreateProject && <PrimaryButton icon={Plus} onClick={openNewProjectModal} className="mt-6">ثبت اولین پروژه</PrimaryButton>}
-        </Panel>
-      </div>
-    );
-  }
+  if (!projects.length) return <EmptyDashboard canManage={canCreateProject} onNewProject={openNewProjectModal} onOpenChat={() => go('chat', 'messenger')} />;
 
   const k = data?.kpis;
   const rangeLabel = range === '7' ? 'هفت روز' : 'سی روز';
@@ -183,7 +162,7 @@ export const DashboardView: React.FC = () => {
               onDeleteOption={canCreateProject ? (value => { const project = projects.find(row => row.id === value); if (project && window.confirm(`آیا از حذف پروژه "${project.title}" اطمینان دارید؟`)) deleteProject(value); }) : undefined}
               deleteTooltip="حذف پروژه" buttonClassName="text-xs font-bold py-2" />
           </div>
-          {canCreateProject && <PrimaryButton icon={Plus} onClick={openNewProjectModal}>پروژهٔ جدید</PrimaryButton>}
+          {canCreateProject && <PrimaryButton icon={Plus} onClick={openNewProjectModal} data-tour="new-project">پروژهٔ جدید</PrimaryButton>}
         </>} />
 
       {currentUser?.systemRole === 'ADMIN' && pendingApprovals > 0 && (
@@ -199,23 +178,23 @@ export const DashboardView: React.FC = () => {
         </div>
       )}
 
-      <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-4" data-tour="kpis">
         <StatTile tone="blue" icon={FolderKanban} label="پروژه‌های فعال" value={k ? num(k.activeProjects) : '…'} hint={k ? `از ${num(k.totalProjects)} پروژهٔ فضای کاری` : undefined} onClick={() => go('projects', 'overview')} />
         <StatTile tone="slate" icon={Inbox} label="کارهای باز" value={k ? num(k.openTasks) : '…'} delta={k ? { current: k.createdInRange, previous: k.createdPrevRange, goodWhenUp: false } : null} hint={k ? `${num(k.createdInRange)} کار تازه در ${rangeLabel} اخیر` : undefined} onClick={() => go('tasks', 'kanban_board')} />
         <StatTile tone="rose" icon={AlertTriangle} label="عقب‌افتاده" value={k ? num(k.overdueTasks) : '…'} hint={k ? `${num(k.dueThisWeek)} کار سررسید این هفته` : undefined} onClick={() => go('dept_tech', 'bottlenecks')} />
         <StatTile tone="emerald" icon={CheckCircle2} label="تکمیل‌شده" value={k ? num(k.completedInRange) : '…'} delta={k ? { current: k.completedInRange, previous: k.completedPrevRange } : null} hint={k ? (k.onTimeRate === null ? `در ${rangeLabel} اخیر` : `${percent(k.onTimeRate)} به‌موقع در ${rangeLabel} اخیر`) : undefined} onClick={() => go('dept_tech', 'analytics')} />
       </div>
 
-      <PremiumAnalytics tasks={tasks} projects={projects} selectedProject={selectedProject} isRtl={!isEnglish()} />
+      <div data-tour="analytics"><PremiumAnalytics tasks={tasks} projects={projects} selectedProject={selectedProject} isRtl={!isEnglish()} /></div>
 
       {data && (
-        <div className="grid grid-cols-12 gap-6">
+        <div className="grid grid-cols-12 gap-6" data-tour="my-work">
           <MyWork data={data} onOpen={() => go('personal_tasks', 'my_tasks')} onReview={(task, approve) => updateTaskStatus(task.id, approve ? 'completed' : 'inprogress')} />
           <ProjectHealth rows={data.projects} names={names} onOpen={openProject} />
         </div>
       )}
 
-      <div className="grid grid-cols-12 gap-6">
+      <div className="grid grid-cols-12 gap-6" data-tour="team">
         <ActivityFeed rows={activityLogs || []} />
         <div className="col-span-12 lg:col-span-6 xl:col-span-4 rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#0d121f] p-5"><TeamWorkloadBalanceWidget borderless /></div>
         <div className="col-span-12 xl:col-span-4 rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white dark:bg-[#0d121f] p-5"><WeeklyTimesheetWidget borderless /></div>

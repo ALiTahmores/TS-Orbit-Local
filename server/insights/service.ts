@@ -102,10 +102,17 @@ export class InsightService {
       const due = dueDay(project);
       const daysLeft = due ? dayDiff(today, due) : null;
       const finished = String(project.status).toUpperCase() === 'COMPLETED' || (own.length > 0 && open.length === 0);
+      const start = isoDay(project.startDateCanonical) || isoDay(project.startDate) || isoDay(project.createdAt);
+      const age = start ? dayDiff(start, today) : null;
+      // How far progress trails the share of the schedule already spent.
+      const span = start && due ? dayDiff(start, due) : 0;
+      const behind = span > 0 && age !== null ? Math.max(0, Math.min(100, Math.round(age / span * 100))) - progress : 0;
+      // Open work with nothing done for two weeks is a risk even without a deadline.
+      const stalled = open.length > 0 && done === 0 && progress === 0 && age !== null && age >= 14;
       const health = finished ? 'done'
         // Three late or blocked tasks, or a missed deadline, put a project off track.
         : overdue + blocked >= 3 || (daysLeft !== null && daysLeft < 0) ? 'off_track'
-        : overdue > 0 || blocked > 0 || (daysLeft !== null && daysLeft <= 7 && progress < 70) ? 'at_risk' : 'on_track';
+        : overdue > 0 || blocked > 0 || (daysLeft !== null && daysLeft <= 7 && progress < 70) || behind >= 25 || stalled ? 'at_risk' : 'on_track';
       const leadId = project.teamLeadId || project.leadId || '';
       return {
         id: project.id, title: project.title || project.name || '', status: String(project.status || 'ACTIVE'), progress, health,

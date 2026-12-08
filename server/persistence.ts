@@ -89,7 +89,9 @@ export class PersistenceCoordinator {
           originalEnd.call(res, JSON.stringify({ error: res.statusCode === 422 ? 'DATA_VALIDATION_FAILED' : 'STORAGE_UNAVAILABLE', message: 'تغییرات ذخیره نشد؛ اطلاعات قبلی محفوظ است. دوباره تلاش کنید.' }));
         } else if (!res.destroyed) res.destroy();
       };
-      try { await this.db.beginTransaction(); }
+      // GET and HEAD only read, so they skip the full-state copy and comparison.
+      const mode = req.method === 'GET' || req.method === 'HEAD' ? 'read' : 'write';
+      try { await this.db.beginTransaction(mode); }
       catch (error) { restore(); await failure(error); finish(); return; }
       if (res.destroyed) { await this.rollback(unit); finish(); return; }
       unit.prepareStream = async () => {

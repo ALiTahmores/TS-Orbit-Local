@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { acquireDataLock, config, setCloudJwtSecret } from '../../server/local-config.ts';
 import { localAvatar } from '../lib/localAssets.ts';
 import { canUserAccessProject, canUserAccessNotification } from '../utils/helpers';
-import { SqliteStore, importLegacyFile, inspectState } from '../../server/db/store.ts';
+import { SqliteStore, collectionNames, importLegacyFile, inspectState } from '../../server/db/store.ts';
 import { PostgresStore, type PgPool } from '../../server/cloud/postgres.ts';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -155,6 +155,7 @@ const emptyDatabase = (): DatabaseSchema => ({
 
 /** True when a request left the state exactly as it began: there is nothing to
  * validate or write, which is the case for every read. */
+const verifyReads = () => process.env.ORBIT_VERIFY_READS ? process.env.ORBIT_VERIFY_READS === '1' : process.env.NODE_ENV !== 'production';
 function unchangedState(before: Record<string, any>, after: Record<string, any>): boolean {
   const keys = Object.keys(after);
   return keys.length === Object.keys(before).length
@@ -167,6 +168,8 @@ export class DbService {
   private state: DatabaseSchema | null = null;
   private store!: SqliteStore;
   private transactionSnapshot: DatabaseSchema | null = null;
+  /** Set while a read-only unit runs; holds a snapshot only when reads are verified. */
+  private readUnit: { snapshot: DatabaseSchema | null } | null = null;
   private remoteStore?: PostgresStore;
   private remotePool?: PgPool;
   private cloudInitialization: Promise<void> | null = null;
@@ -209,22 +212,33 @@ export class DbService {
       pool.on('error', () => console.error('Cloud SQL idle connection failed.'));
       suppliedPool = pool; ownedPool = pool;
     }
+    // Anomaly counts of states this validator accepted. The store passes the last
+    // accepted state back as the next baseline, which then needs no second inspection.
+    const accepted = new WeakMap<object, Map<string, number>>();
+    const countIssues = (issues: Array<{ signature: string }>) => {
+      const counts = new Map<string, number>();
+      for (const issue of issues) counts.set(issue.signature, (counts.get(issue.signature) || 0) + 1);
+      return counts;
+    };
     const remote = new PostgresStore({ pool: suppliedPool, validateState: (next, previous) => {
       // New anomalies cannot inherit a blanket legacy bypass. Only the exact
       // signatures/counts already present in the locked baseline remain allowed.
-      const baseline = new Map<string, number>();
-      for (const issue of inspectState(previous).issues) baseline.set(issue.signature, (baseline.get(issue.signature) || 0) + 1);
-      const inspection = inspectState(next), proposed = new Map<string, number>();
-      for (const issue of inspection.issues) proposed.set(issue.signature, (proposed.get(issue.signature) || 0) + 1);
+      const baseline = accepted.get(previous) ?? countIssues(inspectState(previous).issues);
+      const inspection = inspectState(next), proposed = countIssues(inspection.issues);
       for (const [signature, count] of proposed) if (count > (baseline.get(signature) || 0)) {
         const issue = inspection.issues.find(row => row.signature === signature)!;
         throw Object.assign(new Error(`Invalid cloud relation/identity: ${issue.collection}[${issue.index}] ${issue.field || 'id'} (${issue.reason}).`), { code: 'DATA_VALIDATION_FAILED' });
       }
+      accepted.set(next, proposed);
       return { relations: inspection.relations };
     } });
     try {
       await remote.initialize(); await remote.begin();
       const state = await remote.loadState();
+      // A self-hosted server switched to PostgreSQL next to its old SQLite data would
+      // otherwise start empty, as if every account and project were gone.
+      if (!config.serverless && collectionNames.every(name => !(state as any)[name]?.length) && fs.existsSync(config.sqlitePath))
+        throw Object.assign(new Error('PostgreSQL is empty but DATA_DIR still holds SQLite data. Move it first: npm run db:migrate-postgres -- --dry-run'), { code: 'SQLITE_DATA_NOT_MIGRATED' });
       this.restoreState(state as DatabaseSchema);
       const secret = await remote.initializeSharedSecret();
       // Apply the credential safety upgrade once per remote database, under the
@@ -285,15 +299,32 @@ export class DbService {
     for (const [key, value] of Object.entries(snapshot)) Object.defineProperty(state, key, { value, writable: true, enumerable: true, configurable: true });
   }
 
-  public beginTransaction() {
-    if (this.isCloud) return this.beginCloudTransaction();
-    if (this.transactionSnapshot) throw new Error('Database request transaction already active.');
+  /** A write unit copies the whole state so a failure can restore it. A read unit
+   * (GET/HEAD) skips the copy, the comparison and the storage transaction: units run
+   * one at a time, so a read never sees a half-applied write. Reads must not change
+   * the state; with ORBIT_VERIFY_READS=1 (default outside production) a read that
+   * does is rolled back and fails with READ_ONLY_VIOLATION. A PostgreSQL unit takes
+   * the shared lock and reloads the state only when another instance (or a restore)
+   * has committed since; read units there skip the copy and comparison as well. */
+  public beginTransaction(mode: 'read' | 'write' = 'write') {
+    if (this.isCloud) return this.beginCloudTransaction(mode);
+    if (this.transactionSnapshot || this.readUnit) throw new Error('Database request transaction already active.');
+    if (mode === 'read') { this.readUnit = { snapshot: verifyReads() ? structuredClone(this.getState()) : null }; return; }
     this.store.begin();
     this.transactionSnapshot = structuredClone(this.getState());
   }
 
   public commitTransaction() {
     if (this.isCloud) return this.commitCloudTransaction();
+    if (this.readUnit) {
+      const { snapshot } = this.readUnit;
+      if (snapshot && !unchangedState(snapshot, this.getState())) {
+        const changed = Object.keys(this.getState()).filter(key => !isDeepStrictEqual((snapshot as any)[key], (this.getState() as any)[key]));
+        this.restoreState(snapshot); this.readUnit = null;
+        throw Object.assign(new Error('A read-only request changed: ' + changed.join(', ')), { code: 'READ_ONLY_VIOLATION' });
+      }
+      this.readUnit = null; return;
+    }
     if (!this.transactionSnapshot) throw new Error('No database request transaction active.');
     if (!unchangedState(this.transactionSnapshot, this.getState())) this.store.saveState(this.getState());
     this.store.commit();
@@ -302,22 +333,24 @@ export class DbService {
 
   public rollbackTransaction() {
     if (this.isCloud) return this.rollbackCloudTransaction();
+    if (this.readUnit) { const { snapshot } = this.readUnit; this.readUnit = null; if (snapshot) this.restoreState(snapshot); return; }
     this.store.rollback();
     if (this.transactionSnapshot) this.restoreState(this.transactionSnapshot);
     this.transactionSnapshot = null;
   }
 
-  private async beginCloudTransaction(): Promise<void> {
+  private async beginCloudTransaction(mode: 'read' | 'write' = 'write'): Promise<void> {
     await this.initializeCloud();
-    if (this.transactionSnapshot) throw new Error('Database request transaction already active.');
+    if (this.transactionSnapshot || this.readUnit) throw new Error('Database request transaction already active.');
     const remote = this.remoteStore!; this.cloudEvents = [];
     await remote.begin();
     try {
-      const state = await remote.loadState();
       // Preserve the RAW root identity captured by the router/services while
       // replacing its content with this transaction's cross-instance fresh view.
-      this.restoreState(state as DatabaseSchema);
-      this.transactionSnapshot = structuredClone(this.getState());
+      // Unchanged since this instance's last unit: the state in memory is current.
+      if (!remote.resume()) this.restoreState(await remote.loadState() as DatabaseSchema);
+      if (mode === 'read') this.readUnit = { snapshot: verifyReads() ? structuredClone(this.getState()) : null };
+      else this.transactionSnapshot = structuredClone(this.getState());
       const secret = remote.transactionSecret;
       if (typeof secret !== 'string' || !/^[0-9a-f]{96}$/.test(secret)) throw new Error('Invalid canonical cloud signing key.');
       setCloudJwtSecret(secret);
@@ -325,6 +358,18 @@ export class DbService {
   }
 
   private async commitCloudTransaction(): Promise<void> {
+    if (this.readUnit && this.remoteStore?.inTransaction) {
+      const { snapshot } = this.readUnit;
+      if (snapshot && !unchangedState(snapshot, this.getState())) {
+        const changed = Object.keys(this.getState()).filter(key => !isDeepStrictEqual((snapshot as any)[key], (this.getState() as any)[key]));
+        await this.rollbackCloudTransaction();
+        throw Object.assign(new Error('A read-only request changed: ' + changed.join(', ')), { code: 'READ_ONLY_VIOLATION' });
+      }
+      // A read writes nothing, except realtime events it queued.
+      if (this.cloudEvents.length) await this.remoteStore.transactionQuery('INSERT INTO orbit_rt_events(event) SELECT value FROM jsonb_array_elements($1::jsonb)', [JSON.stringify(this.cloudEvents)]);
+      await this.remoteStore.commit();
+      this.readUnit = null; this.cloudEvents = []; return;
+    }
     if (!this.transactionSnapshot || !this.remoteStore?.inTransaction) throw new Error('No database request transaction active.');
     if (!unchangedState(this.transactionSnapshot, this.getState())) await this.remoteStore.saveState(this.getState());
     if (this.cloudBeforeCommit) await this.cloudBeforeCommit();
@@ -337,19 +382,20 @@ export class DbService {
     try { await this.remoteStore?.rollback(); }
     finally {
       if (this.transactionSnapshot) this.restoreState(this.transactionSnapshot);
-      this.transactionSnapshot = null; this.cloudEvents = [];
+      else if (this.readUnit?.snapshot) this.restoreState(this.readUnit.snapshot);
+      this.transactionSnapshot = null; this.readUnit = null; this.cloudEvents = [];
     }
   }
 
   public queueCloudEvent(event: any): void {
-    if (!this.isCloud || !this.transactionSnapshot || !this.remoteStore?.inTransaction) throw new Error('Cloud events require an active business transaction.');
+    if (!this.isCloud || !(this.transactionSnapshot || this.readUnit) || !this.remoteStore?.inTransaction) throw new Error('Cloud events require an active business transaction.');
     const encoded = JSON.stringify(event);
     if (!encoded || Buffer.byteLength(encoded, 'utf8') > 256_000) throw new Error('Invalid/oversized cloud event.');
     this.cloudEvents.push(JSON.parse(encoded));
   }
 
   public save() {
-    if (!this.state || this.transactionSnapshot) return;
+    if (!this.state || this.transactionSnapshot || this.readUnit) return;
     if (this.isCloud) throw new Error('Cloud business writes require an explicit async transaction.');
     try { this.store.saveState(this.state); }
     catch (error) { this.restoreState(this.store.loadState() as DatabaseSchema); throw error; }

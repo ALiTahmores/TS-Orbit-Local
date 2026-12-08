@@ -96,4 +96,30 @@ test('team roadmaps seed once, copy into projects and tick under policy',{timeou
     assert.equal((await api(`/api/projects/${project.id}/checklists/${added.body.id}`,undefined,'DELETE')).status,200);
     assert.equal(read(data).projects.find(row=>row.id===project.id).teamChecklists.length,2);
   });
+  await t.test('managers edit a project roadmap on the map and ticks survive the edit',async()=>{
+    let lists=read(data).projects.find(row=>row.id===project.id).teamChecklists,list=lists[0];
+    const route=`/api/projects/${project.id}/checklists/${list.id}`;
+    const ticked=list.phases[0].steps[0];assert.equal(ticked.completed,true);
+    const strip=phases=>phases.map(phase=>({id:phase.id,title:phase.title,description:phase.description,position:phase.position??null,steps:phase.steps.map(row=>({id:row.id,title:row.title,required:row.required}))}));
+    const phases=strip(list.phases);
+    // Reorder: the second phase first; rename the ticked step; add a phase with a new step; place a card.
+    const edited=[{...phases[1],position:{x:-40,y:25}},{...phases[0],steps:[{...phases[0].steps[0],title:'Renamed step'},...phases[0].steps.slice(1)]},...phases.slice(2),{id:'added-phase',title:'Added phase',description:'',position:null,steps:[{id:'added-step',title:'New step',required:false}]}];
+    assert.equal((await api(route,{phases:edited},'PUT','member')).status,403,'Members tick steps but do not edit roadmaps');
+    const saved=await api(route,{phases:edited},'PUT');assert.equal(saved.status,200,JSON.stringify(saved));
+    list=read(data).projects.find(row=>row.id===project.id).teamChecklists[0];
+    assert.deepEqual(list.phases.map(phase=>phase.id),edited.map(phase=>phase.id));
+    assert.deepEqual(list.phases[0].position,{x:-40,y:25});
+    const kept=list.phases[1].steps[0];assert.equal(kept.title,'Renamed step');assert.equal(kept.completed,true);assert.equal(kept.completedById,ticked.completedById);
+    const fresh=list.phases.at(-1).steps[0];assert.equal(fresh.completed,false);assert.equal(fresh.required,false);
+    // Invalid edits are refused and change nothing.
+    for(const [body,why] of [[{phases:[]},'At least one phase'],[{phases:[{...edited[0],id:'bad id'}]},'Identifier characters'],[{phases:[edited[0],{...edited[1],id:edited[0].id}]},'Duplicate phase IDs'],
+      [{phases:[{...edited[0],position:{x:'1',y:2}}]},'Positions are numbers'],[{phases:[{...edited[0],steps:[{id:'s',title:'S',completed:true}]}]},'Ticks are not set by editing'],[{phases:edited,teamName:'x'},'Unknown field']])
+      assert.equal((await api(route,body,'PUT')).status,422,why);
+    assert.equal((await api(`/api/projects/${project.id}/checklists/missing`,{phases:edited},'PUT')).status,404);
+    assert.equal(read(data).projects.find(row=>row.id===project.id).teamChecklists[0].phases.length,edited.length);
+    // Removing a step drops its tick with it.
+    const trimmed=[{...edited[1],steps:edited[1].steps.slice(1)},...edited.slice(0,1),...edited.slice(2)];
+    assert.equal((await api(route,{phases:trimmed},'PUT')).status,200);
+    assert.ok(!read(data).projects.find(row=>row.id===project.id).teamChecklists[0].phases.flatMap(phase=>phase.steps).some(row=>row.id===ticked.id));
+  });
 });

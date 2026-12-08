@@ -1,5 +1,11 @@
 export const SCHEMA_VERSION = 1;
 export const APPLICATION_ID = 0x54534f52;
+/** Logs gain new rows at the front of their arrays. Both stores keep them under
+ * reversed ordinals (the newest row gets the highest one), so a new entry leaves
+ * every stored row where it was instead of shifting and rewriting the whole log.
+ * A store records that it uses this layout under NEWEST_FIRST_KEY. */
+export const NEWEST_FIRST = new Set(['auditLogs', 'notifications', 'apiLogs', 'wpLogs', 'wpWebhooks']);
+export const NEWEST_FIRST_KEY = 'newest_first_ordinals_v1';
 export const collectionNames = [
   'users','workspaces','organizations','teams','teamMembers','projects','projectMembers','tasks','subtasks',
   'wordpressChecklist','seoChecklist','contentCenter','qaBugs','files','notifications','externalApis','apiLogs',

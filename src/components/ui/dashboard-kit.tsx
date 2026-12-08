@@ -63,37 +63,47 @@ export const Panel: React.FC<{ title?: React.ReactNode; description?: React.Reac
 );
 
 type Tone = 'blue' | 'slate' | 'violet' | 'emerald' | 'amber' | 'rose';
-const tones: Record<Tone, string> = {
-  blue: 'bg-[#E8F1FF] dark:bg-blue-500/10',
-  slate: 'bg-slate-100/80 dark:bg-slate-800/50',
-  violet: 'bg-[#EEF0FF] dark:bg-indigo-500/10',
-  emerald: 'bg-[#E6F7F0] dark:bg-emerald-500/10',
-  amber: 'bg-[#FFF4E2] dark:bg-amber-500/10',
-  rose: 'bg-[#FDECEE] dark:bg-rose-500/10',
+/** Each tone: the icon's gradient chip, the soft glow in the card's corner and the accent line along its top. */
+const tones: Record<Tone, { chip: string; glow: string; line: string; ring: string }> = {
+  blue: { chip: 'from-[#3B82F6] to-[#155DFC] shadow-blue-500/30', glow: 'bg-blue-500/15 dark:bg-blue-500/20', line: 'from-[#155DFC] via-sky-400', ring: 'hover:border-blue-200 dark:hover:border-blue-500/30' },
+  slate: { chip: 'from-slate-500 to-slate-700 shadow-slate-500/25', glow: 'bg-slate-400/15 dark:bg-slate-400/10', line: 'from-slate-500 via-slate-300', ring: 'hover:border-slate-300 dark:hover:border-slate-600' },
+  violet: { chip: 'from-violet-500 to-indigo-600 shadow-violet-500/30', glow: 'bg-violet-500/15 dark:bg-violet-500/20', line: 'from-violet-500 via-indigo-300', ring: 'hover:border-violet-200 dark:hover:border-violet-500/30' },
+  emerald: { chip: 'from-emerald-400 to-teal-600 shadow-emerald-500/30', glow: 'bg-emerald-500/15 dark:bg-emerald-500/20', line: 'from-emerald-500 via-teal-300', ring: 'hover:border-emerald-200 dark:hover:border-emerald-500/30' },
+  amber: { chip: 'from-amber-400 to-orange-500 shadow-amber-500/30', glow: 'bg-amber-400/20 dark:bg-amber-500/15', line: 'from-amber-500 via-orange-300', ring: 'hover:border-amber-200 dark:hover:border-amber-500/30' },
+  rose: { chip: 'from-rose-400 to-pink-600 shadow-rose-500/30', glow: 'bg-rose-500/15 dark:bg-rose-500/20', line: 'from-rose-500 via-pink-300', ring: 'hover:border-rose-200 dark:hover:border-rose-500/30' },
 };
 
-/** A headline figure with its change since the previous period. */
+/** A headline figure with its change since the previous period: a white card with a soft gradient accent in its tone. */
 export const StatTile: React.FC<{
   label: string; value: React.ReactNode; tone?: Tone; hint?: React.ReactNode; icon?: React.ElementType;
   delta?: { current: number; previous: number; goodWhenUp?: boolean } | null; onClick?: () => void; active?: boolean;
 }> = ({ label, value, tone = 'slate', hint, icon: Icon, delta, onClick, active }) => {
-  const change = delta && (delta.previous ? Math.round((delta.current - delta.previous) / delta.previous * 100) : delta.current ? 100 : 0);
+  // A rise from zero has no meaningful percentage, so show the absolute change instead of a fake "+100%".
+  const fromZero = !!delta && !delta.previous;
+  const change = delta && (fromZero ? Math.abs(delta.current) : Math.round((delta.current - delta.previous) / delta.previous * 100));
   const up = !!delta && delta.current > delta.previous, flat = !delta || delta.current === delta.previous;
   const good = flat ? null : (delta?.goodWhenUp ?? true) === up;
+  const changeLabel = fromZero ? num(change || 0) : percent(Math.abs(change || 0));
+  const style = tones[tone];
   const Tag = onClick ? 'button' : 'div';
   return (
     <Tag type={onClick ? 'button' : undefined} onClick={onClick} aria-pressed={onClick && active !== undefined ? active : undefined}
-      className={cn('text-start rounded-2xl p-5 flex flex-col gap-3 min-w-0 transition-shadow', tones[tone], onClick && 'cursor-pointer hover:ring-2 hover:ring-slate-900/5 dark:hover:ring-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500', active && 'ring-2 ring-blue-500/60')}>
+      className={cn('group relative isolate overflow-hidden text-start rounded-2xl p-5 flex flex-col gap-3 min-w-0 bg-white dark:bg-[#0d121f] border border-slate-200/80 dark:border-slate-800/80 shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-all duration-200',
+        onClick && cn('cursor-pointer hover:-translate-y-0.5 hover:shadow-lg hover:shadow-slate-900/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500', style.ring),
+        active && 'ring-2 ring-blue-500/60')}>
+      <span aria-hidden className={cn('pointer-events-none absolute -z-10 -top-12 -end-10 w-36 h-36 rounded-full blur-2xl transition-opacity duration-300 opacity-80 group-hover:opacity-100', style.glow)} />
+      <span aria-hidden className={cn('pointer-events-none absolute top-0 inset-x-5 h-0.5 rounded-b-full bg-gradient-to-l to-transparent opacity-70', style.line)} />
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-bold text-slate-700 dark:text-slate-200 truncate">{label}</span>
-        {Icon && <Icon size={16} className="shrink-0 text-slate-500 dark:text-slate-400" />}
+        <span className="text-xs font-bold text-slate-600 dark:text-slate-300 truncate">{label}</span>
+        {Icon && <span className={cn('shrink-0 inline-flex items-center justify-center w-9 h-9 rounded-xl bg-gradient-to-br text-white shadow-md', style.chip)}><Icon size={17} /></span>}
       </div>
       <div className="flex items-end justify-between gap-2">
-        <span className="text-2xl md:text-[28px] leading-none font-black text-slate-900 dark:text-white tabular-nums">{value}</span>
+        <span className="text-2xl md:text-[30px] leading-none font-black text-slate-900 dark:text-white tabular-nums tracking-tight">{value}</span>
         {delta && (
-          <span className={cn('inline-flex items-center gap-0.5 text-[11px] font-bold tabular-nums', good === null ? 'text-slate-500' : good ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400')}>
+          <span className={cn('inline-flex items-center gap-0.5 h-6 px-2 rounded-full text-[11px] font-bold tabular-nums',
+            good === null ? 'bg-slate-100 dark:bg-slate-800 text-slate-500' : good ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-rose-50 dark:bg-rose-500/10 text-rose-600 dark:text-rose-400')}>
             {flat ? <Minus size={13} /> : up ? <ArrowUpRight size={13} /> : <ArrowDownRight size={13} />}
-            {flat ? percent(0) : `${up ? '+' : '−'}${percent(Math.abs(change || 0))}`}
+            {flat ? percent(0) : `${up ? '+' : '−'}${changeLabel}`}
           </span>
         )}
       </div>

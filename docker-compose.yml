@@ -1,6 +1,39 @@
+# TS Orbit on one server: the application and its PostgreSQL database.
+#   1. Copy .env.example to .env and set POSTGRES_PASSWORD (letters and digits only,
+#      because it is also placed in a connection URL). For a domain behind a TLS
+#      reverse proxy also set APP_ORIGIN=https://... and TRUST_PROXY.
+#   2. docker compose up -d --build
+# Development: `docker compose up -d db` starts only the database on 127.0.0.1:5432
+# for `npm run dev` (see the PostgreSQL lines in .env.example).
+# Where Docker Hub or npm is unreachable (for example inside Iran), set NODE_IMAGE,
+# POSTGRES_IMAGE and NPM_REGISTRY in .env to the mirrors your hosting provider offers.
 services:
+  db:
+    image: ${POSTGRES_IMAGE:-postgres:17-alpine}
+    environment:
+      POSTGRES_DB: orbit
+      POSTGRES_USER: orbit
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - orbit-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orbit -d orbit"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
   app:
-    build: .
+    build:
+      context: .
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:24-alpine}
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org/}
+    depends_on:
+      db:
+        condition: service_healthy
     ports:
       - "127.0.0.1:3000:3000"
     environment:
@@ -8,10 +41,16 @@ services:
       HOST: 0.0.0.0
       ALLOW_NETWORK_ACCESS: "true"
       PORT: "3000"
-      APP_ORIGIN: http://127.0.0.1:3000
+      APP_ORIGIN: ${APP_ORIGIN:-http://127.0.0.1:3000}
+      TRUST_PROXY: ${TRUST_PROXY:-}
       DATA_DIR: /app/data
+      ORBIT_STORAGE: postgres
+      DATABASE_URL: postgresql://orbit:${POSTGRES_PASSWORD}@db:5432/orbit
     volumes:
+      # Uploaded files. The database itself lives in the orbit-postgres volume.
       - orbit-data:/app/data
     restart: unless-stopped
+
 volumes:
   orbit-data:
+  orbit-postgres:

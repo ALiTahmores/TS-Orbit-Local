@@ -65,9 +65,10 @@ export const WorkspaceSwitcher: React.FC<WorkspaceSwitcherProps> = ({ isRtl = tr
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  // Until the list arrives, a neutral label: a made-up name would flash before the real one.
   const activeWorkspace = workspaces.find(w => w.id === activeWorkspaceId) || workspaces[0] || {
     id: 'ws_default',
-    name: isRtl ? 'فضای کاری اصلی' : 'Main Workspace',
+    name: isRtl ? 'فضای کاری' : 'Workspace',
     ownerId: currentUser?.id,
     inviteCode: ''
   };

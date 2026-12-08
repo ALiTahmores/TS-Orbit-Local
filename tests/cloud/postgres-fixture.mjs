@@ -39,13 +39,14 @@ class FakeClient {
   release() { assert.equal(this.releaseLock, null, 'release after commit/rollback'); this.released = true; }
 }
 function execute(state, sql, values) {
+  if (sql.includes("current_setting('server_encoding')")) return result([{ encoding: state.encoding ?? 'UTF8' }]);
   if (sql.startsWith('CREATE TABLE IF NOT EXISTS orbit_schema_migrations')) return result([]);
   if (sql.startsWith('SELECT version FROM orbit_schema_migrations')) return result(state.versions.map(version => ({ version })));
   if (sql.includes("to_regclass('orbit_records')")) return result([{ table_name: state.tableExists ? 'orbit_records' : null }]);
   if (sql.includes('CREATE TABLE orbit_metadata')) { state.tableExists = true; return result([]); }
   if (sql.startsWith('INSERT INTO orbit_schema_migrations')) { state.versions.push(values[0]); return result([]); }
   if (sql.includes('LIMIT 0')) return result([]);
-  if (sql.startsWith('SELECT key,payload FROM orbit_metadata')) return result(['state_revision', 'jwt_secret'].filter(name => state.metadata.has(name)).map(name => ({ key: name, payload: state.metadata.get(name) })));
+  if (sql.startsWith('SELECT key,payload FROM orbit_metadata')) return result(['state_revision', 'jwt_secret', ...values].filter(name => state.metadata.has(name)).map(name => ({ key: name, payload: state.metadata.get(name) })));
   if (sql.startsWith('SELECT payload FROM orbit_metadata')) return result(state.metadata.has(values[0]) ? [{ payload: state.metadata.get(values[0]) }] : []);
   if (sql.startsWith('INSERT INTO orbit_metadata')) {
     state.metadata.set(values[0], JSON.parse(values[1])); if (values.length === 4) state.metadata.set(values[2], JSON.parse(values[3])); return result([]);

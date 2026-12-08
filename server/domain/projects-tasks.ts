@@ -3,8 +3,9 @@ import { randomBytes } from 'node:crypto';
 import { Repository, DomainError, identifier, now, recordActivity, type DomainContext } from './repository.ts';
 import { dto, text, numeric, strings, boolean, invalid, dateFields, taskStatus, projectStatus, priority } from './models.ts';
 import { manager, membership, activeMember, writer } from '../policy/scope.ts';
-import { teamRoadmap } from '../../src/lib/teamRoadmaps.ts';
+import { ROADMAP_LIMITS, teamRoadmap } from '../../src/lib/teamRoadmaps.ts';
 import { FeedbackService } from '../portal/service.ts';
+import { parseAmount } from './money.ts';
 const projectFields = ['title', 'name', 'description', 'budget', 'amount', 'currency', 'clientName', 'deadline', 'dueDate', 'startDate', 'websiteUrl', 'teamLead', 'teamLeadId', 'leadId', 'assignedMemberIds', 'assignedTeamIds', 'selectedTeams', 'department', 'departmentId', 'teamId', 'organizationId', 'category', 'priority', 'status', 'statusReason', 'isConfidential', 'isBudgetConfidential'];
 const taskFields = ['projectId', 'title', 'description', 'status', 'priority', 'assignedTo', 'assigneeId', 'assignedMemberIds', 'assignees', 'department', 'departmentId', 'teamId', 'clientVisible', 'deadline', 'dueDate', 'startDate', 'tags', 'dependencies', 'estimatedHours', 'loggedHours', 'subtasks', 'notes', 'category', 'attachments', 'initialComments', 'links', 'storyPoints', 'type', 'epicId', 'epicColor'];
 /** Issue types, as in Jira: an epic groups the stories, tasks and bugs of one project. */
@@ -93,10 +94,13 @@ export class ProjectTaskService {
         invalid('عضو فعال این فضای کاری لازم است.'); return user; }
     history(row: any, status: string, reason = '') { if (row.status === status)
         return; row.statusHistory = [...(row.statusHistory || []), { previousStatus: row.status, newStatus: status, reason, timestamp: now(), userId: this.actor().id, username: this.actor().name }]; row.status = status; }
-    /** Payloads are built only when sent, so a batch of changes sends each list once. */
+    /** Payloads are built only when sent, so a batch of changes sends each list once.
+     * Task and project changes reach clients only as "data changed" signals (see
+     * server/realtime.ts), so their full lists are never built for a broadcast. */
     emit(event: string, value: any) {
         if (this.muted) { this.held.add(event); return; }
-        this.context.broadcast(event === 'tasks_updated' ? 'app_tasks_updated' : event === 'projects_updated' ? 'app_projects_updated' : event, typeof value === 'function' ? value() : value);
+        if (event === 'tasks_updated' || event === 'projects_updated') { this.context.broadcast('app_' + event, { type: 'data_changed' }); return; }
+        this.context.broadcast(event, typeof value === 'function' ? value() : value);
     }
     private muted = 0;
     private held = new Set<string>();
@@ -145,6 +149,46 @@ export class ProjectTaskService {
         project.teamChecklists = lists.filter((row: any) => row.id !== checklistId);
         this.change('PROJECT_CHECKLIST_REMOVED', project); this.emit('projects_updated', () => this.projects()); return { success: true, deletedId: checklistId };
     }
+    /**
+     * A manager edits the project's copy of a team roadmap: phases and steps are
+     * added, renamed, reordered or removed and cards are moved on the map. Steps
+     * that keep their identifier keep their tick, so editing never resets progress.
+     */
+    updateTeamChecklist(projectId: string, checklistId: string, body: any) {
+        this.manage(); dto(body, ['phases']);
+        const project = this.repo('projects').require(projectId);
+        const checklist = (Array.isArray(project.teamChecklists) ? project.teamChecklists : []).find((row: any) => row.id === checklistId);
+        if (!checklist) throw new DomainError(404, 'RESOURCE_NOT_FOUND', 'چک‌لیست یافت نشد.');
+        if (!Array.isArray(body.phases) || !body.phases.length || body.phases.length > ROADMAP_LIMITS.phases) invalid('تعداد فازهای نقشهٔ راه معتبر نیست.');
+        const previous = new Map<string, any>((checklist.phases || []).flatMap((phase: any) => phase.steps || []).map((step: any) => [step.id, step]));
+        const seen = new Set<string>();
+        const id = (value: any) => {
+            const result = text(value, 'شناسه', true, 100);
+            if (!/^[A-Za-z0-9_-]+$/.test(result) || seen.has(result)) invalid('شناسهٔ فازها و مراحل باید یکتا و معتبر باشد.');
+            seen.add(result); return result;
+        };
+        const coordinate = (value: any) => { const result = Number(value); if (typeof value !== 'number' || !Number.isFinite(result) || Math.abs(result) > 100000) invalid('جای کارت روی نقشه معتبر نیست.'); return Math.round(result); };
+        checklist.phases = body.phases.map((item: any) => {
+            const phase = dto(item, ['id', 'title', 'description', 'steps', 'position']);
+            if (!Array.isArray(phase.steps) || phase.steps.length > ROADMAP_LIMITS.steps) invalid('مراحل هر فاز معتبر نیستند.');
+            let position = null;
+            if (phase.position !== undefined && phase.position !== null) { const point = dto(phase.position, ['x', 'y']); position = { x: coordinate(point.x), y: coordinate(point.y) }; }
+            return {
+                id: id(phase.id), title: text(phase.title, 'عنوان فاز', true, ROADMAP_LIMITS.title),
+                description: phase.description === undefined ? '' : text(phase.description, 'توضیح فاز', false, ROADMAP_LIMITS.description),
+                position,
+                steps: phase.steps.map((entry: any) => {
+                    const step = dto(entry, ['id', 'title', 'required']);
+                    const stepId = id(step.id), old = previous.get(stepId), done = old?.completed === true;
+                    return {
+                        id: stepId, title: text(step.title, 'عنوان مرحله', true, ROADMAP_LIMITS.stepTitle), required: step.required === undefined ? true : boolean(step.required),
+                        completed: done, completedById: done ? old.completedById ?? null : null, completedByName: done ? old.completedByName || '' : '', completedAt: done ? old.completedAt ?? null : null,
+                    };
+                }),
+            };
+        });
+        this.change('PROJECT_CHECKLIST_EDITED', project); this.emit('projects_updated', () => this.projects()); return checklist;
+    }
     setChecklistStep(projectId: string, checklistId: string, stepId: string, body: any) {
         const scope = this.scope();
         if (!writer(membership(this.context.scoped.raw, scope.user, scope.workspaceId))) throw new DomainError(403, 'FORBIDDEN', 'اجازهٔ ویرایش لازم است.');
@@ -181,6 +225,8 @@ export class ProjectTaskService {
                 changes.budget = numeric(body.budget, 'بودجه', 1e12).toString();
             else
                 changes.budget = text(body.budget, 'بودجه', false, 100);
+            // The display text keeps the person's formatting; the amount is what totals use.
+            changes.budgetAmount = parseAmount(changes.budget);
         }
         if ('amount' in body)
             changes.amount = numeric(body.amount, 'مبلغ', 1e12);
@@ -251,9 +297,9 @@ export class ProjectTaskService {
     // Summaries and task views only read, so each is built in one pass over the state.
     tasks(projectId?: string) { return this.context.scoped.read(() => { if (projectId)
         this.repo('projects').require(projectId); return this.repo('tasks').all().filter(task => !projectId || task.projectId === projectId).map(task => this.taskView(task)); }); }
-    projects() { return this.context.scoped.read(() => { const feedback = new FeedbackService(this.context.scoped.raw, this.context.scoped); return this.repo('projects').all().map(project => { const tasks = this.repo('tasks').all().filter(task => task.projectId === project.id); return { ...project, clientFeedbacks: feedback.privateList(project), totalTasks: tasks.length, completedTasks: tasks.filter(task => this.complete(task.status)).length, progress: tasks.length ? Math.round(tasks.reduce((sum, task) => sum + this.taskProgress(task), 0) / tasks.length) : 0, loggedHours: tasks.reduce((sum, task) => sum + this.hours(task.id), 0) }; }); }); }
+    projects() { return this.context.scoped.read(() => { const feedback = new FeedbackService(this.context.scoped.raw, this.context.scoped); return this.repo('projects').all().map(project => { const tasks = this.context.scoped.visibleGroups('tasks', 'projectId').get(project.id) || []; return { ...project, clientFeedbacks: feedback.privateList(project), totalTasks: tasks.length, completedTasks: tasks.filter(task => this.complete(task.status)).length, progress: tasks.length ? Math.round(tasks.reduce((sum, task) => sum + this.taskProgress(task), 0) / tasks.length) : 0, loggedHours: tasks.reduce((sum, task) => sum + this.hours(task.id), 0) }; }); }); }
     complete(status: string) { return ['completed', 'COMPLETED'].includes(status); }
-    hours(taskId: string) { const entries = this.repo('timeEntries').all().filter(entry => entry.taskId === taskId); const legacy = Number(this.repo('tasks').find(taskId)?.loggedHours) || 0; return Math.round((entries.length ? entries.reduce((sum, entry) => sum + entry.hours, 0) : legacy) * 1000000) / 1000000; }
+    hours(taskId: string) { const entries: any[] = this.context.scoped.visibleGroups('timeEntries', 'taskId').get(taskId) || []; const legacy = Number(this.repo('tasks').find(taskId)?.loggedHours) || 0; return Math.round((entries.length ? entries.reduce((sum, entry) => sum + entry.hours, 0) : legacy) * 1000000) / 1000000; }
     preserveLegacyHours(taskId: string) { const entries = this.timeEntries(taskId); if (!entries.length) {
         const legacy = Number(this.repo('tasks').require(taskId).loggedHours) || 0;
         if (legacy > 0)
@@ -279,18 +325,29 @@ export class ProjectTaskService {
         };
     }
     counters(projectId: string) {
-        const {raw} = this.context.scoped, workspaceId = this.scope().workspaceId;
-        const project = raw.projects.find((row: any) => row.id === projectId && this.context.scoped.scopeOf('projects', row) === workspaceId);
-        if (!project) throw new DomainError(404, 'RESOURCE_NOT_FOUND', 'پروژه در این فضای کاری یافت نشد.');
-        // Canonical counters must include every valid child in the workspace.
-        // A caller's narrower department read grant only affects response views.
-        const tasks = raw.tasks.filter((task: any) => task.projectId === projectId && this.context.scoped.scopeOf('tasks', task) === workspaceId);
-        const taskValues = tasks.map((task: any) => {
-            const subs = raw.subtasks.filter((sub: any) => sub.taskId === task.id && this.context.scoped.scopeOf('subtasks', sub) === workspaceId);
-            const entries = raw.timeEntries.filter((entry: any) => entry.taskId === task.id && this.context.scoped.scopeOf('timeEntries', entry) === workspaceId);
-            const progress = subs.length ? Math.round(100 * subs.filter((sub: any) => sub.completed).length / subs.length) : this.complete(task.status) ? 100 : Math.max(0, Math.min(100, Number(task.progress) || 0));
-            const hours = entries.length ? entries.reduce((sum: number, entry: any) => sum + (Number(entry.hours) || 0), 0) : Number(task.loggedHours) || 0;
-            return {progress, hours};
+        const scoped = this.context.scoped, raw = scoped.raw, workspaceId = this.scope().workspaceId;
+        // One read pass resolves parents from an index, and each child collection is
+        // swept once for the project's tasks rather than once per task. The record
+        // is only changed after the pass ends.
+        const {project, tasks, taskValues} = scoped.read(() => {
+            const project = raw.projects.find((row: any) => row.id === projectId && scoped.scopeOf('projects', row) === workspaceId);
+            if (!project) throw new DomainError(404, 'RESOURCE_NOT_FOUND', 'پروژه در این فضای کاری یافت نشد.');
+            // Canonical counters must include every valid child in the workspace.
+            // A caller's narrower department read grant only affects response views.
+            const tasks = raw.tasks.filter((task: any) => task.projectId === projectId && scoped.scopeOf('tasks', task) === workspaceId);
+            const children = (collection: string) => {
+                const byTask = new Map<any, any[]>(tasks.map((task: any) => [task.id, []]));
+                for (const row of raw[collection]) { const list = byTask.get(row.taskId); if (list && scoped.scopeOf(collection, row) === workspaceId) list.push(row); }
+                return byTask;
+            };
+            const subtasks = children('subtasks'), timeEntries = children('timeEntries');
+            const taskValues = tasks.map((task: any) => {
+                const subs = subtasks.get(task.id)!, entries = timeEntries.get(task.id)!;
+                const progress = subs.length ? Math.round(100 * subs.filter((sub: any) => sub.completed).length / subs.length) : this.complete(task.status) ? 100 : Math.max(0, Math.min(100, Number(task.progress) || 0));
+                const hours = entries.length ? entries.reduce((sum: number, entry: any) => sum + (Number(entry.hours) || 0), 0) : Number(task.loggedHours) || 0;
+                return {progress, hours};
+            });
+            return {project, tasks, taskValues};
         });
         Object.assign(project, {
             totalTasks: tasks.length,
@@ -655,6 +712,7 @@ export function createProjectTaskRouter(context: DomainContext, service = new Pr
     router.delete('/projects/:id', endpoint(req => service.deleteProject(req.params.id)));
     router.put('/projects/:id/activate', endpoint(req => ({ success: true, project: service.activateProject(req.params.id) })));
     router.post('/projects/:id/checklists', endpoint(req => service.addTeamChecklist(req.params.id, req.body), 201));
+    router.put('/projects/:id/checklists/:checklistId', endpoint(req => service.updateTeamChecklist(req.params.id, req.params.checklistId, req.body)));
     router.delete('/projects/:id/checklists/:checklistId', endpoint(req => service.removeTeamChecklist(req.params.id, req.params.checklistId)));
     router.put('/projects/:id/checklists/:checklistId/steps/:stepId', endpoint(req => service.setChecklistStep(req.params.id, req.params.checklistId, req.params.stepId, req.body)));
     router.get('/projects/:projectId/milestones', endpoint(req => service.milestones(req.params.projectId)));

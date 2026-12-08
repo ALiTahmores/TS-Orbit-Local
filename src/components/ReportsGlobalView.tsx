@@ -9,7 +9,8 @@ import { assignedIds } from '../lib/domain';
 import { deliveredOnTime, downloadCsv, dueDate } from '../lib/taskAnalytics';
 import { priorityLabel, statusLabel } from '../lib/taskLabels';
 
-const fa = (value: number | string) => String(value).replace(/\d/g, d => '۰۱۲۳۴۵۶۷۸۹'[Number(d)]);
+// Counts get Persian thousands separators; preformatted strings only get Persian digits.
+const fa = (value: number | string) => typeof value === 'number' ? value.toLocaleString('fa-IR', { maximumFractionDigits: 1 }) : String(value).replace(/\d/g, d => '۰۱۲۳۴۵۶۷۸۹'[Number(d)]);
 const csv = (rows: string[][]) => '﻿' + rows.map(row => row.map(cell => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
 
 export const ReportsGlobalView: React.FC = () => {

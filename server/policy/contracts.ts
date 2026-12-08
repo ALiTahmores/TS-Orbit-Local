@@ -473,13 +473,6 @@ export const contracts = [
   },
   {
     "method": "POST",
-    "path": "/api/sites/sync",
-    "fields": [
-      "projectId"
-    ]
-  },
-  {
-    "method": "POST",
     "path": "/api/sites/connect",
     "fields": [
       "projectId",
@@ -497,15 +490,6 @@ export const contracts = [
     "path": "/api/sites/disconnect",
     "fields": [
       "projectId"
-    ]
-  },
-  {
-    "method": "POST",
-    "path": "/api/sites/webhook",
-    "fields": [
-      "siteUrl",
-      "event",
-      "payload"
     ]
   },
   {
@@ -630,22 +614,6 @@ export const contracts = [
   {
     "method": "GET",
     "path": "/api/external-connections",
-    "fields": []
-  },
-  {
-    "method": "POST",
-    "path": "/api/external-connections",
-    "fields": [
-      "name",
-      "endpointUrl",
-      "apiType",
-      "authType",
-      "credentials"
-    ]
-  },
-  {
-    "method": "PUT",
-    "path": "/api/external-connections/:id/toggle",
     "fields": []
   },
   {

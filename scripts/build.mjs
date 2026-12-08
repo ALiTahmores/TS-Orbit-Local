@@ -24,6 +24,7 @@ await buildServer({
     'local-account': path.join(projectRoot, 'scripts', 'local-account.ts'),
     database: path.join(projectRoot, 'scripts', 'database.ts')
     ,'cloud-database': path.join(projectRoot, 'scripts', 'cloud-database.ts')
+    ,'migrate-postgres': path.join(projectRoot, 'scripts', 'migrate-postgres.ts')
   },
   bundle: true,
   platform: 'node',

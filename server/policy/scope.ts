@@ -34,7 +34,9 @@ const chatCollections = new Set(['conversations', 'conversationMembers', 'messag
 
 /** Parent lookups, repeated checks and filtered collections for one synchronous
  * pass over the state, during which the state does not change. */
-interface Pass { scope: Scope | undefined; index: Map<string, Map<any, any>>; memo: Map<string, boolean>; rows: Map<string, any[]>; }
+interface Pass { scope: Scope | undefined; index: Map<string, Map<any, any>>; memo: Map<string, boolean>; rows: Map<string, any[]>;
+  visibleIndex: Map<string, Map<any, any>>; groups: Map<string, Map<any, any[]>>; lookups: Map<string, number>; }
+const newPass = (scope: Scope | undefined): Pass => ({ scope, index: new Map(), memo: new Map(), rows: new Map(), visibleIndex: new Map(), groups: new Map(), lookups: new Map() });
 
 export class ScopedState {
   private context = new AsyncLocalStorage<Scope>();
@@ -87,10 +89,10 @@ export class ScopedState {
     const scope = this.current();
     if (this.pass && this.pass.scope === scope) return compute();
     const outer = this.pass;
-    this.pass = { scope, index: new Map(), memo: new Map(), rows: new Map() };
+    this.pass = newPass(scope);
     try { return compute(); } finally { this.pass = outer; }
   }
-  private forget(): void { if (this.pass) this.pass = { scope: this.pass.scope, index: new Map(), memo: new Map(), rows: new Map() }; }
+  private forget(): void { if (this.pass) this.pass = newPass(this.pass.scope); }
   /** A check that depends only on the state, answered once per pass. */
   remember(key: string, check: () => boolean): boolean {
     if (!this.pass) return check();
@@ -160,14 +162,51 @@ export class ScopedState {
     }
     return true;
   }
-  rows(collection: string): any[] {
+  // Callers may sort or splice what rows() gives, so each receives its own copy.
+  rows(collection: string): any[] { return this.read(() => [...this.visibleRows(collection)]); }
+  /** The visible rows of a collection, filtered once per pass. Callers must not change the array. */
+  private visibleRows(collection: string): any[] {
+    const known = this.pass!.rows.get(collection);
+    if (known) return known;
+    const rows = (this.raw[collection] || []).filter((row: any) => this.visible(collection, row));
+    this.pass!.rows.set(collection, rows);
+    return rows;
+  }
+  /** The first visible record with this ID, as rows().find would return it. A
+   * single lookup checks only the rows with that ID; once a pass looks up several
+   * records of one collection, an index of its visible rows is built instead.
+   * Writes reset the pass, so a lookup after a change does not filter the whole
+   * collection again. */
+  visibleRecord(collection: string, id: any): any {
     return this.read(() => {
-      // Callers may sort or splice what they get, so each receives its own copy.
-      const known = this.pass!.rows.get(collection);
-      if (known) return [...known];
-      const rows = (this.raw[collection] || []).filter((row: any) => this.visible(collection, row));
-      this.pass!.rows.set(collection, rows);
-      return [...rows];
+      const pass = this.pass!;
+      let index = pass.visibleIndex.get(collection);
+      if (!index) {
+        const count = (pass.lookups.get(collection) || 0) + 1;
+        pass.lookups.set(collection, count);
+        if (count <= 4 && !pass.rows.has(collection)) {
+          for (const row of this.raw[collection] || []) if (row && typeof row === 'object' && row.id === id && this.visible(collection, row)) return row;
+          return undefined;
+        }
+        index = new Map();
+        for (const row of this.visibleRows(collection)) if (!index.has(row?.id)) index.set(row?.id, row);
+        pass.visibleIndex.set(collection, index);
+      }
+      return index.get(id);
+    });
+  }
+  /** Visible rows grouped by one field's value, built once per pass, so a loop over
+   * many parents does not filter the whole collection for each one. */
+  visibleGroups(collection: string, field: string): Map<any, any[]> {
+    return this.read(() => {
+      const key = collection + '|' + field;
+      let groups = this.pass!.groups.get(key);
+      if (!groups) {
+        groups = new Map();
+        for (const row of this.visibleRows(collection)) { const value = row?.[field]; const list = groups.get(value); if (list) list.push(row); else groups.set(value, [row]); }
+        this.pass!.groups.set(key, groups);
+      }
+      return groups;
     });
   }
   departmentOf(collection: string, row: any, visited = new Set<any>()): string | null {

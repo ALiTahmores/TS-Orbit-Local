@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { useProject } from '../context/ProjectContext';
 import { Task, TaskStatus, TaskPriority, DepartmentKey } from '../types';
 import { CustomSelect, CustomSelectOption } from './common/CustomSelect';
+import { JalaliDateInput } from './common/JalaliDateInput';
 
 const deptFilterOptions: CustomSelectOption[] = [
   { value: 'all', label: 'همه دپارتمان‌ها' },
@@ -284,8 +285,10 @@ export const TasksGlobalView: React.FC = () => {
     setFormAssignee(task.assignedMemberIds?.[0] || task.assigneeId || '');
     setFormPriority(task.priority);
     setFormStatus(task.status);
-    setFormStartDate(task.startDate || '');
-    setFormDeadline(task.deadline || '');
+    // The picker works in ISO days; older rows may hold only a Jalali string, so prefer the canonical day.
+    const isoDay = (...values: unknown[]) => { for (const value of values) if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value)) return value.slice(0, 10); return ''; };
+    setFormStartDate(isoDay((task as any).startDateCanonical, task.startDate));
+    setFormDeadline(isoDay((task as any).deadlineCanonical, (task as any).dueDateCanonical, task.deadline, (task as any).dueDate));
     setFormTagsString(task.tags ? task.tags.join(', ') : '');
     setShowModal(true);
   };
@@ -529,7 +532,7 @@ export const TasksGlobalView: React.FC = () => {
 
       {/* KANBAN BOARD WRAPPER */}
       {/* Phones swipe one column at a time, with the next one peeking in. */}
-      <div className="overflow-x-auto pb-4 scrollbar-thin scrollbar-thumb-slate-200 dark:scrollbar-thumb-zinc-800 snap-x snap-mandatory sm:snap-none -mx-4 px-4 sm:mx-0 sm:px-0 scroll-px-4 sm:scroll-px-0">
+      <div data-tour="task-board" className="overflow-x-auto pb-4 scrollbar-thin scrollbar-thumb-slate-200 dark:scrollbar-thumb-zinc-800 snap-x snap-mandatory sm:snap-none -mx-4 px-4 sm:mx-0 sm:px-0 scroll-px-4 sm:scroll-px-0">
         <div className="grid grid-flow-col auto-cols-[82%] sm:auto-cols-[minmax(15rem,1fr)] gap-3 sm:gap-4 pb-2 [&>*]:snap-start">
           
           {columns.map(col => {
@@ -873,13 +876,7 @@ export const TasksGlobalView: React.FC = () => {
 
                   <div>
                     <label className="text-[11px] font-bold text-slate-600 dark:text-zinc-300 block mb-1">تاریخ شروع</label>
-                    <input 
-                      type={/^\d{4}-\d{2}-\d{2}$/.test(formStartDate) || !formStartDate ? 'date' : 'text'}
-                      value={formStartDate}
-                      onChange={(e) => setFormStartDate(e.target.value)}
-                      placeholder="۱۴۰۵/۰۳/۰۱"
-                      className="w-full bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-850 text-xs px-3 py-3 rounded-xl text-slate-800 dark:text-zinc-100 focus:outline-none focus:border-blue-500 font-mono text-center"
-                    />
+                    <JalaliDateInput value={formStartDate} onChange={setFormStartDate} ariaLabel="تاریخ شروع" placeholder="بدون تاریخ" />
                   </div>
                 </div>
 
@@ -887,13 +884,7 @@ export const TasksGlobalView: React.FC = () => {
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <label className="text-[11px] font-bold text-slate-600 dark:text-zinc-300 block mb-1">تاریخ پایان/مهلت</label>
-                    <input 
-                      type={/^\d{4}-\d{2}-\d{2}$/.test(formDeadline) || !formDeadline ? 'date' : 'text'}
-                      value={formDeadline}
-                      onChange={(e) => setFormDeadline(e.target.value)}
-                      placeholder="۱۴۰۵/۰۳/۱۵"
-                      className="w-full bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-850 text-xs px-3 py-3 rounded-xl text-slate-800 dark:text-zinc-100 focus:outline-none focus:border-blue-500 font-mono text-center"
-                    />
+                    <JalaliDateInput value={formDeadline} onChange={setFormDeadline} ariaLabel="تاریخ پایان/مهلت" placeholder="بدون مهلت" />
                   </div>
 
                   <div>

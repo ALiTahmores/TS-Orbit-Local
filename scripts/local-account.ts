@@ -99,7 +99,7 @@ async function main() {
     catch { console.error('Signing secret is safely updated in SQLite; the legacy secret-file mirror could not be updated.'); }
   }
   await db.close();
-  console.log(command === 'bootstrap' ? 'Local owner and workspace created. Start TS-Orbit and sign in.' : 'Local password updated; identity and memberships preserved. Start TS-Orbit and sign in again.');
+  console.log(command === 'bootstrap' ? 'Local owner and workspace created. Start TS Orbit and sign in.' : 'Local password updated; identity and memberships preserved. Start TS Orbit and sign in again.');
 }
 
 main().catch(async error => {

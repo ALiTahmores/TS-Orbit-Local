@@ -3,6 +3,14 @@ import { createHmac, timingSafeEqual, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { activeMember, type ScopedState } from '../policy/scope.ts';
 
+/** A connected site reports on every save, so each project keeps only its newest
+ * entries; the whole state is loaded per request and must not grow without bound. */
+export const WP_HISTORY_LIMIT = 200;
+function keepNewest(state: any, collection: 'wpLogs' | 'wpWebhooks', projectId: string): void {
+  let seen = 0;
+  state[collection] = state[collection].filter((row: any) => row?.projectId !== projectId || ++seen <= WP_HISTORY_LIMIT);
+}
+
 // A connector key grants writes to one registered site only, never a user login.
 export function createWordPressReceiver(state: any, scoped: ScopedState) {
   const router = Router({ caseSensitive: true });
@@ -27,12 +35,14 @@ export function createWordPressReceiver(state: any, scoped: ScopedState) {
     if (!parsed.success || parsed.data.siteUrl.replace(/\/$/, '') !== site.siteUrl.replace(/\/$/, '') || (parsed.data.apiKey && parsed.data.apiKey !== key)) return res.status(422).json({ error: 'INVALID_CONNECTOR_PAYLOAD' });
     const { projectId, apiKey, siteUrl, event, payload, ...metadata } = parsed.data;
     const at = new Date().toISOString();
-    if (req.path === '/sync') Object.assign(site, metadata, { lastSyncAt: at });
+    if (req.path === '/sync') Object.assign(site, metadata, { lastSyncAt: at, connectionStatus: 'connected' });
     else {
       if (!event || !event.trim()) return res.status(422).json({ error: 'EVENT_REQUIRED' });
       state.wpWebhooks.unshift({ id: 'wh_' + randomUUID(), projectId, workspaceId, siteUrl, event, payload: payload || {}, timestamp: at });
+      keepNewest(state, 'wpWebhooks', projectId);
     }
     state.wpLogs.unshift({ id: 'wp_log_' + randomUUID(), projectId, workspaceId, timestamp: at, event: req.path === '/sync' ? 'site_synchronized' : 'webhook_received', message: 'داده از اتصال احرازشده دریافت شد.' });
+    keepNewest(state, 'wpLogs', projectId);
     res.json({ saved: true, projectId, timestamp: at });
   });
   return router;

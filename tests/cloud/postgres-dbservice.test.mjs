@@ -13,11 +13,13 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-pg-service-test-'));
 const output = path.join(temp, 'cloud-service.cjs');
 const require = createRequire(import.meta.url);
-const previousEnvironment = { ORBIT_STORAGE: process.env.ORBIT_STORAGE, DATABASE_URL: process.env.DATABASE_URL, PROJECT_ROOT: process.env.PROJECT_ROOT, VERCEL: process.env.VERCEL, BLOB_READ_WRITE_TOKEN: process.env.BLOB_READ_WRITE_TOKEN };
+const previousEnvironment = { ORBIT_STORAGE: process.env.ORBIT_STORAGE, DATABASE_URL: process.env.DATABASE_URL, PROJECT_ROOT: process.env.PROJECT_ROOT, VERCEL: process.env.VERCEL, BLOB_READ_WRITE_TOKEN: process.env.BLOB_READ_WRITE_TOKEN, DATA_DIR: process.env.DATA_DIR };
 process.env.ORBIT_STORAGE = 'postgres';
 process.env.DATABASE_URL = 'postgresql://synthetic:synthetic@localhost:5432/synthetic';
 process.env.BLOB_READ_WRITE_TOKEN = 'vercel_blob_rw_synthetic_for_offline_unit_test';
 process.env.PROJECT_ROOT = root;
+// A self-hosted PostgreSQL server uses DATA_DIR for files; keep the test away from real local data.
+process.env.DATA_DIR = path.join(temp, 'data');
 delete process.env.VERCEL;
 await build({ stdin: { contents: "export {DbService} from './src/data/dbService.ts'; export {migrateIdentity} from './server/bootstrap/identity.ts'; export {getJwtSecret} from './server/local-config.ts';", resolveDir: root }, outfile: output, bundle: true, platform: 'node', format: 'cjs', target: 'node24', external: ['pg'], logLevel: 'silent' });
 const load = () => { delete require.cache[require.resolve(output)]; return require(output); };
@@ -76,4 +78,45 @@ test('trusted historical cloud upgrade preserves its explicit grant and revokes 
   const marker = new PostgresStore({ pool, validateState }); await marker.initialize(); await marker.begin(); await marker.setMetadata('trusted_historical_identity_v1', true); await marker.commit();
   const module = load(), db = module.DbService.getInstance(); await db.initializeCloud(pool); await module.migrateIdentity(db);
   assert.equal(db.getState().users[0].systemRole, 'ADMIN'); assert.equal(db.getState().userSessions[0].status, 'revoked'); assert.equal(db.getState().userSessions[0].revokeReason, 'legacy_session_upgrade'); await db.close();
+});
+
+test('cloud units reuse the in-memory state until another instance commits', async () => {
+  const pool = new FakePool(), db = load().DbService.getInstance(); await db.initializeCloud(pool); const raw = db.getState();
+  const snapshots = () => pool.log.filter(entry => entry.sql.includes('AS state_snapshot')).length;
+  await db.beginTransaction(); raw.users.push({ id: 'account-a', name: 'A' }); await db.commitTransaction();
+  const loaded = snapshots();
+  await db.beginTransaction('read'); assert.equal(raw.users[0].name, 'A'); await db.commitTransaction();
+  await db.beginTransaction(); raw.users[0].name = 'B'; await db.commitTransaction();
+  await db.beginTransaction(); await db.commitTransaction();
+  assert.equal(snapshots(), loaded, 'no reload while this instance made every commit');
+  const other = new PostgresStore({ pool, validateState }); await other.initialize(); await other.begin();
+  const state = await other.loadState(); state.users[0].name = 'Changed elsewhere'; await other.saveState(state); await other.commit();
+  await db.beginTransaction('read'); assert.equal(raw.users[0].name, 'Changed elsewhere'); await db.commitTransaction();
+  // One snapshot for the other instance's own load, one for this instance's reload.
+  assert.equal(snapshots(), loaded + 2, 'a commit from another instance forces one reload');
+  // A failed write restores memory, and the next unit still matches storage.
+  await db.beginTransaction(); raw.users[0].name = 'Rolled back'; await db.rollbackTransaction();
+  await db.beginTransaction('read'); assert.equal(raw.users[0].name, 'Changed elsewhere'); await db.commitTransaction(); await db.close();
+});
+
+test('a cloud read unit that changes state is rolled back and rejected', async () => {
+  const pool = new FakePool(), db = load().DbService.getInstance(); await db.initializeCloud(pool); const raw = db.getState();
+  await db.beginTransaction(); raw.users.push({ id: 'account-a', name: 'A' }); await db.commitTransaction();
+  const revision = pool.state.metadata.get('state_revision');
+  await db.beginTransaction('read'); raw.users[0].name = 'Changed by a read';
+  await assert.rejects(db.commitTransaction(), { code: 'READ_ONLY_VIOLATION' });
+  assert.equal(raw.users[0].name, 'A'); assert.equal(pool.state.metadata.get('state_revision'), revision);
+  await db.beginTransaction(); assert.equal(raw.users[0].name, 'A'); await db.rollbackTransaction(); await db.close();
+});
+
+test('a self-hosted PostgreSQL server refuses to start empty next to unmoved SQLite data', async () => {
+  const sqlite = path.join(process.env.DATA_DIR, 'orbit.sqlite');
+  fs.mkdirSync(process.env.DATA_DIR, { recursive: true }); fs.writeFileSync(sqlite, '');
+  try {
+    const db = load().DbService.getInstance();
+    await assert.rejects(db.initializeCloud(new FakePool()), { code: 'SQLITE_DATA_NOT_MIGRATED' });
+    // Once PostgreSQL holds data, the old file is only a backup and no longer blocks startup.
+    const pool = new FakePool(); await seed(pool, state => { state.users.push({ id: 'account-a' }); });
+    const next = load().DbService.getInstance(); await next.initializeCloud(pool); assert.equal(next.getState().users.length, 1); await next.close();
+  } finally { fs.rmSync(sqlite, { force: true }); }
 });

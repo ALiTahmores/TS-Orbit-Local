@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { collectionNames } from '../db/schema.ts';
+import { NEWEST_FIRST, NEWEST_FIRST_KEY, collectionNames } from '../db/schema.ts';
 
 /** A small structural interface also implemented by pg.Pool/PoolClient. The caller
  * owns pool creation and environment secrets; this adapter never opens local data. */
@@ -16,7 +16,9 @@ export interface CloudInspection { relations: ReadonlyArray<CloudRelation>; }
 export interface PostgresOptions {
   pool: PgPool;
   /** Must apply the application's complete identity/relation validation, including
-   * bounded legacy allowances, and return only resolvable registry relations. */
+   * bounded legacy allowances, and return only resolvable registry relations. Both
+   * states are the store's own detached copies and must not be changed; `previous`
+   * is the `next` of the last successful save, so a validator may remember its result. */
   validateState(next: CloudState, previous: CloudState): CloudInspection | Promise<CloudInspection>;
   lockTimeoutMs?: number;
   statementTimeoutMs?: number;
@@ -166,6 +168,8 @@ export class PostgresStore {
   // restore) has bumped the revision since this instance last committed or read.
   private revision: number | null = null;
   private secret: unknown;
+  // Whether the log collections are already stored under reversed ordinals (see NEWEST_FIRST).
+  private newestFirst = false;
   private cached: { revision: number; state: CloudState; records: Map<string, any>; properties: Map<string, any>; entityRows: any[]; relationRows: any[] } | null = null;
   private rowJson = new WeakMap<object, string>();
 
@@ -188,7 +192,7 @@ export class PostgresStore {
     return this.client;
   }
   // Reassign rather than clear: the cached snapshot may share these containers.
-  private clear(): void { this.client = null; this.previous = null; this.records = new Map(); this.properties = new Map(); this.entityRows=[];this.relationRows=[];this.dirty = false; this.revision = null; this.secret = undefined; }
+  private clear(): void { this.client = null; this.previous = null; this.records = new Map(); this.properties = new Map(); this.entityRows=[];this.relationRows=[];this.dirty = false; this.revision = null; this.secret = undefined; this.newestFirst = false; }
 
   async initialize(): Promise<void> {
     if (this.initialized) return;
@@ -197,6 +201,10 @@ export class PostgresStore {
     let broken: Error | undefined;
     try {
       await this.openLocked(client);
+      // Persian text needs UTF8. A cluster created with a Windows/Arabic default such as
+      // WIN1256 would reject letters like «ی» on every write with an obscure error.
+      const encoding = (await client.query("SELECT current_setting('server_encoding') AS encoding")).rows[0]?.encoding;
+      if (encoding !== 'UTF8') throw Object.assign(new Error(`The PostgreSQL database uses ${encoding} encoding; create it with ENCODING 'UTF8'.`), { code: 'DATABASE_ENCODING_NOT_UTF8' });
       await client.query('CREATE TABLE IF NOT EXISTS orbit_schema_migrations (version INTEGER PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())');
       const applied = (await client.query('SELECT version FROM orbit_schema_migrations ORDER BY version')).rows;
       if (!applied.length) {
@@ -227,17 +235,33 @@ export class PostgresStore {
     const client = await this.pool.connect();
     try {
       await this.openLocked(client);
-      const metadata = (await client.query("SELECT key,payload FROM orbit_metadata WHERE key IN ('state_revision','jwt_secret')")).rows;
+      const metadata = (await client.query("SELECT key,payload FROM orbit_metadata WHERE key IN ('state_revision','jwt_secret',$1)", [NEWEST_FIRST_KEY])).rows;
       const revision = metadata.find(row => row.key === 'state_revision')?.payload;
       this.client = client; this.previous = null; this.dirty = false;
       this.revision = Number.isSafeInteger(revision) && revision >= 0 ? revision : null;
       this.secret = metadata.find(row => row.key === 'jwt_secret')?.payload;
+      this.newestFirst = metadata.some(row => row.key === NEWEST_FIRST_KEY);
     }
     catch (error) {
       let broken: Error | undefined;
       try { await client.query('ROLLBACK'); } catch (rollbackError) { broken = rollbackError as Error; }
       client.release(broken); throw error;
     }
+  }
+
+  /** Instead of loadState: when no commit (from any instance, or a restore) has
+   * bumped the revision since this instance last committed or loaded, the caller's
+   * in-memory state still equals the stored one. The unit then reuses the cached
+   * comparison baseline without transferring or copying the state, and returns
+   * true. Returns false when the caller must call loadState. */
+  resume(): boolean {
+    this.active();
+    if (this.previous) throw new Error('Cloud state must be loaded exactly once per transaction.');
+    const cached = this.cached;
+    if (!cached || this.revision === null || cached.revision !== this.revision) return false;
+    this.previous = cached.state; this.records = cached.records; this.properties = cached.properties;
+    this.entityRows = cached.entityRows; this.relationRows = cached.relationRows;
+    return true;
   }
 
   async loadState(): Promise<CloudState> {
@@ -270,6 +294,7 @@ export class PostgresStore {
       if (!collections.has(row.collection) || !Number.isSafeInteger(Number(row.ordinal)) || Number(row.ordinal) !== state[row.collection].length) throw new Error('Cloud collection ordering/schema is corrupt; automatic reset is disabled.');
       state[row.collection].push(row.payload);
     }
+    if (this.newestFirst) for (const name of NEWEST_FIRST) state[name].reverse();
     const normalized = normalize(state);
     this.previous = structuredClone(normalized);
     this.records = new Map(records.map(row => [rowKey(row.collection, Number(row.ordinal)), row]));
@@ -293,7 +318,10 @@ export class PostgresStore {
     for (const collection of collectionNames) {
       const oldLength = this.previous[collection].length;
       if (state[collection].length < oldLength) { await queue('DELETE FROM orbit_records WHERE collection=$1 AND ordinal >= $2', [collection, state[collection].length]); this.dirty = true; }
-      for (const [ordinal, payload] of state[collection].entries()) {
+      const length = state[collection].length, reversed = NEWEST_FIRST.has(collection);
+      for (const [index, payload] of state[collection].entries()) {
+        // Always written in the newest-first layout; an older database is rewritten once.
+        const ordinal = reversed ? length - 1 - index : index;
         const id = entityId(collection, payload), key = rowKey(collection, ordinal), old = this.records.get(key);
         if (id && !entities.has(entityKey(collection, id))) entities.set(entityKey(collection, id), { collection, id, ordinal });
         const row = { collection, ordinal, entity_id: id, user_id: stringId(payload?.userId), workspace_id: stringId(payload?.workspaceId), project_id: stringId(payload?.projectId), department_id: stringId(payload?.departmentId), payload };
@@ -310,7 +338,7 @@ export class PostgresStore {
     // Entity and relation registries derive from the records: with no record or
     // property change there is nothing new to validate or write.
     if (!operations.length) { this.records = rows; this.previous = state; return; }
-    const inspected = await this.validateState(state, structuredClone(this.previous));
+    const inspected = await this.validateState(state, this.previous);
     if (!inspected || !Array.isArray(inspected.relations)) throw new Error('The cloud validator must return resolved relations.');
     const oldEntities = new Map(this.entityRows.map(row => [entityKey(row.collection, row.entity_id), row]));
     for (const [key, old] of oldEntities) if (!entities.has(key)) await queue('DELETE FROM orbit_entities WHERE collection=$1 AND entity_id=$2', [old.collection, old.entity_id]);
@@ -327,9 +355,11 @@ export class PostgresStore {
     for (const [key, relation] of oldRelations) if (!relations.has(key)) await queue('DELETE FROM orbit_relations WHERE source_collection=$1 AND source_id=$2 AND field=$3 AND target_collection=$4 AND target_id=$5', [relation.sourceCollection, relation.sourceId, relation.field, relation.targetCollection, relation.targetId]);
     for (const [key, relation] of relations) if (!oldRelations.has(key)) await queue('INSERT INTO orbit_relations(source_collection,source_id,field,target_collection,target_id) VALUES ($1,$2,$3,$4,$5)', [relation.sourceCollection, relation.sourceId, relation.field, relation.targetCollection, relation.targetId]);
     if(operations.length) await applyPatch(client,operations);
+    if (!this.newestFirst) { await this.setMetadata(NEWEST_FIRST_KEY, { version: 1, collections: [...NEWEST_FIRST], completedAt: new Date().toISOString() }); this.newestFirst = true; }
     this.entityRows=[...entities.values()].map(row=>({collection:row.collection,entity_id:row.id,ordinal:row.ordinal}));
     this.relationRows=[...relations.values()].map(row=>({source_collection:row.sourceCollection,source_id:row.sourceId,field:row.field,target_collection:row.targetCollection,target_id:row.targetId}));
-    this.properties = properties; this.records = rows; this.previous = structuredClone(state);
+    // normalize() already made `state` a detached copy that nothing else holds.
+    this.properties = properties; this.records = rows; this.previous = state;
   }
 
   async getMetadata<T = unknown>(key: string): Promise<T | undefined> {

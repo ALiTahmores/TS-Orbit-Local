@@ -6,6 +6,7 @@ import { PageSkeleton } from './loading/PageSkeletons';
 import { SubmenuScrollContainer } from './SubmenuScrollContainer';
 import { SidebarScrollContainer } from './SidebarScrollContainer';
 import { cn } from '../lib/utils';
+import { persianNumber } from '../lib/dates';
 import { 
   Project, 
   Task, 
@@ -13,7 +14,9 @@ import {
   TeamMember,
   AppNotification
 } from '../types';
-import { ArrowLeft, Bell, Briefcase, ChevronDown, LogOut, Menu, MessageSquare, Moon, Search, Settings, Sparkles, Sun, User, UserPlus, X } from 'lucide-react';
+import { ArrowLeft, Bell, Briefcase, ChevronDown, Compass, LogOut, Menu, MessageSquare, Moon, Search, Settings, Sparkles, Sun, User, UserPlus, X } from 'lucide-react';
+import { startProductTour } from '../lib/productTour';
+import { ProductTour } from './tour/ProductTour';
 import { iconByName } from '../lib/icons';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -650,6 +653,10 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
 
   const isRtl = locale === 'fa';
   const unreadNotifsCount = (notifications || []).filter(n => n && !n.read).length;
+  // Badges stay short and in the interface digits: ۹۹+ rather than 2000.
+  const badgeLabel = (count: number) => count > 99 ? persianNumber(99) + '+' : persianNumber(count);
+  const unreadNotifsLabel = badgeLabel(unreadNotifsCount);
+  const openTasksLabel = useMemo(() => badgeLabel((tasks || []).filter(t => t && !['completed', 'done', 'cancelled'].includes(t.status as string)).length), [tasks]);
 
   // Search filter
   const matchingProjects = (projects || []).filter(p => p && p.title && p.title.toLowerCase().includes((isMobileSearchOpen ? mobileSearchQuery : layoutSearchQuery).toLowerCase()));
@@ -881,6 +888,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
         
         {/* DESKTOP FLOATING SIDEBAR */}
         <aside 
+          data-tour="sidebar"
           dir={isRtl ? 'rtl' : 'ltr'}
           className={`hidden lg:flex flex-col shrink-0 transition-all duration-300 ease-in-out ${
             isMenuCollapsed ? 'w-20' : 'w-72'
@@ -1113,12 +1121,12 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
                                   <div className="flex items-center gap-2 shrink-0">
                                     {group.id === 'tasks' && (
                                       <span className="bg-emerald-500/10 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300 text-[9px] font-black px-1.5 py-0.5 rounded-full min-w-[18px] text-center">
-                                        {(tasks || []).filter(t => t && t.status !== 'completed' && t.status !== 'done').length}
+                                        {openTasksLabel}
                                       </span>
                                     )}
                                     {group.id === 'notifications' && unreadNotifsCount > 0 && (
                                       <span className="bg-red-500/10 text-red-500 dark:bg-red-500/20 dark:text-red-400 text-[9px] font-black px-1.5 py-0.5 rounded-full min-w-[18px] text-center animate-pulse">
-                                        {unreadNotifsCount}
+                                        {unreadNotifsLabel}
                                       </span>
                                     )}
                                     {false && (
@@ -1386,7 +1394,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
               </div>
 
               {/* Live Search Input box */}
-              <div ref={searchContainerRef} className="hidden md:block relative w-56 lg:w-72">
+              <div ref={searchContainerRef} data-tour="search" className="hidden md:block relative w-56 lg:w-72">
                 <Search className={`absolute top-3 text-text-secondary ${isRtl ? 'start-3.5' : 'end-3.5'}`} size={12} />
                 <input 
                   type="text" 
@@ -1449,7 +1457,17 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
             </div>
 
             {/* Right side status utility buttons bar */}
-            <div className="flex items-center gap-2 md:gap-2.5 shrink-0">
+            <div data-tour="header-actions" className="flex items-center gap-2 md:gap-2.5 shrink-0">
+              {/* Replays the guided tour of the dashboard. */}
+              <button
+                type="button"
+                onClick={startProductTour}
+                className="w-10 h-10 flex items-center justify-center rounded-xl bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-700/80 border border-slate-200/80 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-white transition-all cursor-pointer shadow-sm active:scale-95"
+                title={isRtl ? 'راهنمای تعاملی' : 'Guided tour'}
+                aria-label={isRtl ? 'راهنمای تعاملی' : 'Guided tour'}
+              >
+                <Compass size={16} />
+              </button>
               {/* 1. Notification Popover Icon */}
               <div ref={notificationDropdownRef} className="relative shrink-0">
                 <button
@@ -1470,7 +1488,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
                     <div className="flex justify-between items-center border-b border-slate-100 dark:border-[#1e2338] pb-2">
                       <span className="font-extrabold text-[11px] text-slate-800 dark:text-white block">{t('notification_center')}</span>
                       <span className="text-[9px] bg-brand-accent text-white font-black px-2 py-0.5 rounded-full font-mono">
-                        {unreadNotifsCount}
+                        {unreadNotifsLabel}
                       </span>
                     </div>
 
@@ -1963,12 +1981,12 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
                                     <div className="flex items-center gap-2 shrink-0 flex-row">
                                       {group.id === 'tasks' && (
                                         <span className="bg-emerald-500/10 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300 text-[8.5px] font-black px-1.5 py-0.5 rounded-full min-w-[16px] text-center">
-                                          {(tasks || []).filter(t => t && t.status !== 'completed' && t.status !== 'done').length}
+                                          {openTasksLabel}
                                         </span>
                                       )}
                                       {group.id === 'notifications' && unreadNotifsCount > 0 && (
                                         <span className="bg-red-500/10 text-red-500 dark:bg-red-500/20 dark:text-red-400 text-[8.5px] font-black px-1.5 py-0.5 rounded-full min-w-[16px] text-center animate-pulse">
-                                          {unreadNotifsCount}
+                                          {unreadNotifsLabel}
                                         </span>
                                       )}
                                       {hasChildren && (
@@ -2201,6 +2219,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
 
       {/* MOBILE BOTTOM TAB BAR */}
       <nav 
+        data-tour="sidebar-mobile"
         dir={isRtl ? 'rtl' : 'ltr'} 
         className="fixed bottom-[calc(1rem+env(safe-area-inset-bottom))] end-4 start-4 h-16 bg-surface-primary/80 dark:bg-[#1A1A24]/90 backdrop-blur-xl border border-border-primary/80 dark:border-white/5 z-[95] lg:hidden flex justify-around items-center px-2 rounded-2xl shadow-[0_8px_32px_rgba(0,0,0,0.15)]"
       >
@@ -2282,6 +2301,9 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
 
       {/* GLOBAL NON-INTRUSIVE BACKGROUND SYNC & PERSISTENCE TOAST */}
       <GlobalSyncAndToast />
+
+      {/* Guided tour of the dashboard and its delayed invitation. */}
+      <ProductTour />
 
     </div>
   );

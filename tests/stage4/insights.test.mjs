@@ -86,4 +86,16 @@ test('insights summarise visible work and muted notifications stay silent',{time
     assert.equal(read(data).notifications.filter(row=>row.userId===b.id).length,before+1);
     assert.deepEqual((await api('/api/notifications/preferences',undefined,'GET','viewer')).body.mutedTypes,['task.assigned']);
   });
+
+  await t.test('projects that trail their schedule or stall are at risk',async()=>{
+    const make=async(title,extra)=>{const created=(await api('/api/projects',{title,...extra})).body;assert.equal((await api('/api/tasks',{projectId:created.id,title:title+' work'})).status,201);return created;};
+    const behind=await make('Behind schedule',{startDate:'2026-10-01',deadline:'2026-11-30'});
+    const stalled=await make('Stalled',{startDate:'2026-10-01'});
+    const fresh=await make('Fresh',{startDate:'2026-11-10'});
+    const rows=(await api('/api/insights/overview?range=7&today='+today)).body.projects;
+    const health=id=>rows.find(row=>row.id===id)?.health;
+    assert.equal(health(behind.id),'at_risk','70% of the schedule is spent with no progress');
+    assert.equal(health(stalled.id),'at_risk','open work with nothing done for six weeks');
+    assert.equal(health(fresh.id),'on_track','a two-day-old project is not judged yet');
+  });
 });

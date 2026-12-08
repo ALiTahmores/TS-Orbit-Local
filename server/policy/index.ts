@@ -60,6 +60,8 @@ function validField(key: string, value: any): boolean {
   if (['metadata','config','credentials','changes','metrics','projectSummary','taskSummary','custom','customFields','payload','data','roadmap'].includes(key)) return value !== null && typeof value === 'object' && !Array.isArray(value);
   if (key === 'structure') return value !== null && typeof value === 'object';
   if (['clientProjectsMatrix','departmentBreakdown','memberBottlenecks','bottlenecks','keyTakeaways','defaultModules'].includes(key)) return Array.isArray(value);
+  // A project's edited roadmap; each phase and step is checked by the roadmap service.
+  if (key === 'phases') return Array.isArray(value) && value.length <= 50;
   if (key.endsWith('Id') && value === null) return true;
   if (key === 'expiresAt' && value === null) return true;
   if (typeof value !== 'string') return false;
@@ -192,7 +194,7 @@ export function sanitize(value: any, scope: Scope, scoped: ScopedState): any {
     &&scoped.raw.conversations.some((row:any)=>row.id===value.id&&scoped.visible('conversations',row,scope));
   return Object.fromEntries(Object.entries(value).filter(([key]) => {
     if (['storageKey','blobKey','stagingPath','absolutePath','storagePath'].includes(key)) return false;
-    if (!canManage && ((value.isBudgetConfidential || value.isConfidential) && ['budget','amount','currency','cost','revenue','expense'].includes(key) || key === 'budgetSum')) return false;
+    if (!canManage && ((value.isBudgetConfidential || value.isConfidential) && ['budget','budgetAmount','amount','currency','cost','revenue','expense'].includes(key) || key === 'budgetSum')) return false;
     if (key === 'apiKey' && canManage && /^\/api\/sites\/[^/]+\/key$/.test(scope.path)) return true;
     if (/password|passwd|secret|tokenIdHash|recovery|verification|credentials|api.?key|authorization|cookie/i.test(key)) return false;
     // Only the scoped, short-lived provider upload capability may cross this exact endpoint.

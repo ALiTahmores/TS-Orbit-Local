@@ -391,21 +391,6 @@ export const ProjectsView: React.FC = () => {
     ];
   }, [filteredProjects]);
 
-  // Helper for tab human-readable titles in breadcrumb
-  const getTabLabel = (tab: NavigationTab): string => {
-    switch (tab) {
-      case 'overview': return t('پیش‌نمایش کلی');
-      case 'active_projects': return t('طرح‌های فعال');
-      case 'files': return t('فایل‌ها و مدارک');
-      case 'portal': return t('پورتال کارفرما');
-      case 'tasks': return t('وظایف و زمان‌بندی');
-      case 'content-seo': return t('جریان محتوا و سئو');
-      case 'team': return t('اعضای کارگاه و متخصصین');
-      case 'feedback': return t('بازخورد کارفرمایان');
-      default: return t('پیش‌نمایش کلی');
-    }
-  };
-
   // Render Status Pill Helper
   const renderStatusPill = (status: string, project: Project) => {
     let label = 'در حال انجام';
@@ -562,156 +547,65 @@ export const ProjectsView: React.FC = () => {
     return <SpecialistsView />;
   }
 
+  // One menu for the whole projects area; each tab's content brings its own title.
+  const navTabs: { id: NavigationTab; label: string; icon: React.ElementType; active: boolean }[] = [
+    { id: 'overview', label: t('همه پروژه‌ها'), icon: Folder, active: activeTab === 'overview' || activeTab === 'active_projects' },
+    { id: 'tasks', label: t('وظایف و زمان‌بندی'), icon: CheckSquare, active: activeTab === 'tasks' },
+    { id: 'content-seo', label: t('چک‌لیست و کنترل کیفیت'), icon: FileCheck, active: activeTab === 'content-seo' },
+    { id: 'files', label: t('فایل‌ها و مدارک'), icon: FolderOpen, active: activeTab === 'files' },
+    { id: 'portal', label: t('بازخورد کارفرمایان'), icon: UserCheck, active: activeTab === 'portal' || activeTab === 'feedback' },
+  ];
+  const portalProject = (selectedProject && selectedProject.id !== 'no_project' ? projects.find(row => row.id === selectedProject.id) : undefined) || projects[0];
+
   return (
-    <div className="w-full font-sans text-start space-y-4">
-
-      {/* FLOATING OUTER SUB-HEADER TOP NAVIGATION TABS (MATCHING REFERENCE STYLING) */}
-      <div className="tab-scroller page-bleed items-center gap-2 mb-4 pb-1 select-none">
-        <button
-          type="button"
-          onClick={() => handleTabChange('overview')}
-          aria-current={activeTab === 'overview' || activeTab === 'active_projects' ? 'page' : undefined}
-          className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-medium flex items-center gap-2 whitespace-nowrap transition-all cursor-pointer ${
-            activeTab === 'overview' || activeTab === 'active_projects'
-              ? 'bg-blue-600 text-white shadow-md'
-              : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700/60 border border-slate-200/80 dark:border-slate-700/80'
-          }`}
-        >
-          <Folder size={16} />
-          <span>{t('همه پروژه‌ها')}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => handleTabChange('tasks')}
-          aria-current={activeTab === 'tasks' ? 'page' : undefined}
-          className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-medium flex items-center gap-2 whitespace-nowrap transition-all cursor-pointer ${
-            activeTab === 'tasks'
-              ? 'bg-blue-600 text-white shadow-md'
-              : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700/60 border border-slate-200/80 dark:border-slate-700/80'
-          }`}
-        >
-          <CheckSquare size={16} />
-          <span>{t('وظایف و زمان‌بندی')}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => handleTabChange('files')}
-          aria-current={activeTab === 'files' ? 'page' : undefined}
-          className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-medium flex items-center gap-2 whitespace-nowrap transition-all cursor-pointer ${
-            activeTab === 'files'
-              ? 'bg-blue-600 text-white shadow-md'
-              : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700/60 border border-slate-200/80 dark:border-slate-700/80'
-          }`}
-        >
-          <FolderOpen size={16} />
-          <span>{t('فایل‌ها و مدارک')}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => handleTabChange('portal')}
-          aria-current={activeTab === 'portal' || activeTab === 'feedback' ? 'page' : undefined}
-          className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-medium flex items-center gap-2 whitespace-nowrap transition-all cursor-pointer ${
-            activeTab === 'portal' || activeTab === 'feedback'
-              ? 'bg-blue-600 text-white shadow-md'
-              : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700/60 border border-slate-200/80 dark:border-slate-700/80'
-          }`}
-        >
-          <UserCheck size={16} />
-          <span>{t('بازخورد کارفرمایان')}</span>
-        </button>
+    <div className="w-full font-sans text-start space-y-5">
+      <div role="tablist" aria-label={t('بخش‌های پروژه‌ها')} className="tab-scroller page-bleed items-center gap-2 pb-1 select-none">
+        {navTabs.map(tab => {
+          const Icon = tab.icon;
+          return (
+            <button key={tab.id} type="button" role="tab" aria-selected={tab.active} onClick={() => handleTabChange(tab.id)}
+              className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-medium flex items-center gap-2 whitespace-nowrap transition-all cursor-pointer ${
+                tab.active
+                  ? 'bg-blue-600 text-white shadow-md'
+                  : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700/60 border border-slate-200/80 dark:border-slate-700/80'
+              }`}>
+              <Icon size={16} />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
       </div>
 
-      {/* MAIN WORKSPACE CANVAS INNER CARD CONTAINER */}
-      <div className="flex h-full min-h-[calc(100vh-180px)] w-full bg-slate-50/80 dark:bg-slate-900/80 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
-
-        {/* MAIN WORKSPACE CANVAS (FLEX-1 FULL WIDTH) */}
-        <main className="flex-1 flex flex-col w-full min-w-0 bg-white dark:bg-slate-950 overflow-hidden">
-          
-          {/* LEAN SINGLE STICKY HEADER BAR */}
-          <header className="h-14 min-h-[56px] shrink-0 border-b border-slate-200/80 dark:border-slate-800 px-4 sm:px-6 flex items-center justify-between gap-4 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md select-none sticky top-0 z-20">
-            
-            {/* RTL Right: Breadcrumb Path */}
-            <div className="flex items-center gap-3 min-w-0 shrink">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-500 dark:text-slate-400 truncate">
-                <span>{t('پروژه‌ها')}</span>
-                <ChevronLeft size={12} className="text-slate-400 shrink-0" />
-                <span className="text-slate-700 dark:text-slate-200 font-extrabold truncate">
-                  {selectedProject && selectedProject.id !== 'no_project' ? selectedProject.title : t('همه پروژه‌ها')}
-                </span>
-                <ChevronLeft size={12} className="text-slate-400 shrink-0" />
-                <span className="text-blue-600 dark:text-blue-400 font-black shrink-0">{getTabLabel(activeTab)}</span>
-              </div>
+      <div className="w-full min-w-0 space-y-6">
+        {activeTab === 'overview' && (
+          <>
+            <ProjectsManagerView initialStatusFilter="all" onOpenCreateModal={openNewProjectModal} />
+            {selectedProject?.id && selectedProject.id !== 'no_project' && <ProjectFilesTab title={`فایل‌های پروژهٔ «${selectedProject.title}»`} />}
+          </>
+        )}
+        {activeTab === 'active_projects' && <ProjectsManagerView initialStatusFilter="active" onOpenCreateModal={openNewProjectModal} />}
+        {activeTab === 'files' && <ProjectFilesTab />}
+        {/* The selected project's client portal: its link, what the client sees and the feedback they leave. */}
+        {(activeTab === 'portal' || activeTab === 'feedback') && (
+          portalProject ? (
+            <div className="space-y-4">
+              {projects.length > 1 && (
+                <label className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-600 dark:text-slate-300">
+                  <span>{t('پروژه:')}</span>
+                  <select value={portalProject.id} onChange={event => { const next = projects.find(row => row.id === event.target.value); if (next) setSelectedProject(next); }}
+                    className="h-9 min-w-56 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none focus:border-blue-500 cursor-pointer">
+                    {projects.map(row => <option key={row.id} value={row.id}>{row.title}</option>)}
+                  </select>
+                </label>
+              )}
+              <ClientPortalView projectOverride={portalProject} />
             </div>
-
-          </header>
-
-          {/* WORKSPACE CANVAS CONTENT */}
-          <div className="flex-1 w-full min-w-0 overflow-x-hidden overflow-y-auto p-4 sm:p-6 space-y-6">
-
-          <div className="flex flex-wrap gap-2 mb-4"><button type="button" onClick={()=>handleTabChange('overview')} className="px-3 py-2 border rounded-xl text-xs">نمای پروژه‌ها</button><button type="button" onClick={()=>handleTabChange('content-seo')} className="px-3 py-2 border rounded-xl text-xs">چک‌لیست، محتوا و کنترل کیفیت</button></div>
-          {/* ================================================================== */}
-          {/* TAB 1: CENTRALIZED PROJECT MANAGER (همه پروژه‌ها)                   */}
-          {/* ================================================================== */}
-          {activeTab === 'overview' && (
-            <>
-            <ProjectsManagerView 
-              initialStatusFilter="all"
-              onOpenCreateModal={openNewProjectModal}
-            />
-            {selectedProject?.id&&selectedProject.id!=='no_project'&&<ProjectFilesTab title={`فایل‌های پروژهٔ «${selectedProject.title}»`}/>}
-            </>
-          )}
-
-          {/* ================================================================== */}
-          {/* TAB: ACTIVE PROJECTS (طرح‌های فعال) - LINKS DIRECTLY TO MANAGER     */}
-          {/* ================================================================== */}
-          {activeTab === 'active_projects' && (
-            <ProjectsManagerView 
-              initialStatusFilter="active"
-              onOpenCreateModal={openNewProjectModal}
-            />
-          )}
-
-          {/* ================================================================== */}
-          {/* TAB 2: FILES & ASSETS                                              */}
-          {/* ================================================================== */}
-          {activeTab === 'files' && <ProjectFilesTab />}
-
-          {/* ================================================================== */}
-          {/* TAB 3: CLIENT PORTAL & FEEDBACK HUB                                */}
-          {/* ================================================================== */}
-          {(activeTab === 'portal' || activeTab === 'feedback') && (
-            <ProjectSettingsView 
-              project={selectedProject || projects[0]} 
-              onBack={() => handleTabChange('overview')}
-              initialTab="portal"
-            />
-          )}
-
-          {/* ================================================================== */}
-          {/* TAB 4: TASKS & GANTT SCHEDULING                                    */}
-          {/* ================================================================== */}
-          {activeTab === 'tasks' && <TasksAndSchedulingView />}
-
-          {/* ================================================================== */}
-          {/* TAB 5: CONTENT & SEO                                               */}
-          {/* ================================================================== */}
-          {activeTab === 'content-seo' && <DeliveryBoards />}
-
-          {/* ================================================================== */}
-          {/* TAB: TEAM WORKLOAD & MEMBERS (اعضای کارگاه فنی و متخصصین)        */}
-          {/* ================================================================== */}
-          {activeTab === 'team' && (
-            <SpecialistsView />
-          )}
-
-        </div>
-      </main>
+          ) : <p className="p-8 text-center text-xs text-slate-500 dark:text-slate-400 rounded-2xl border border-dashed border-slate-200 dark:border-slate-800">{t('هنوز پروژه‌ای ثبت نشده است.')}</p>
+        )}
+        {activeTab === 'tasks' && <TasksAndSchedulingView />}
+        {activeTab === 'content-seo' && <DeliveryBoards />}
+        {activeTab === 'team' && <SpecialistsView />}
       </div>
-
     </div>
   );
 };

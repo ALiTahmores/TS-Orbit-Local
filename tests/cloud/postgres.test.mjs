@@ -139,3 +139,40 @@ test('bulk entity mutations share one network write and no-op snapshots avoid re
  const writes=pool.log.filter(entry=>entry.sql.startsWith('WITH orbit_patch AS'));assert.equal(writes.length,1);assert.equal(JSON.parse(writes[0].values[0]).recordsUpsert.length,31);assert.equal(pool.state.entities.size,31);assert.equal(pool.state.relations.size,30);
  await store.begin();const same=await store.loadState();pool.log.length=0;await store.saveState(same);await store.commit();assert.ok(!pool.log.some(entry=>entry.sql.startsWith('WITH orbit_patch AS')||entry.sql.startsWith('SELECT collection,entity_id')||entry.sql.startsWith('SELECT source_collection')));assert.equal(await store.getRevision(),1);
 });
+
+test('a database without UTF8 encoding is refused before anything is created', async () => {
+  const pool = new FakePool(); pool.state.encoding = 'WIN1256';
+  const store = new PostgresStore({ pool, validateState });
+  await assert.rejects(store.initialize(), { code: 'DATABASE_ENCODING_NOT_UTF8' });
+  assert.equal(pool.state.tableExists, false); assert.deepEqual(pool.state.versions, []);
+});
+
+test('a new log entry writes one stored row instead of shifting the whole log', async () => {
+  const { pool, store } = await setup();
+  await store.begin(); let state = await store.loadState();
+  for (let n = 0; n < 50; n++) state.auditLogs.unshift({ id: 'log-' + n, action: 'synthetic' });
+  await store.saveState(state); await store.commit();
+  const fresh = new PostgresStore({ pool, validateState }); await fresh.initialize(); await fresh.begin(); state = await fresh.loadState();
+  assert.deepEqual(state.auditLogs.slice(0, 2).map(row => row.id), ['log-49', 'log-48']);
+  const before = pool.log.length; state.auditLogs.unshift({ id: 'log-new', action: 'synthetic' }); await fresh.saveState(state); await fresh.commit();
+  const written = pool.log.slice(before).filter(entry => entry.sql.startsWith('INSERT INTO orbit_records'));
+  assert.equal(written.length, 1, 'only the new entry is written');
+  const reader = new PostgresStore({ pool, validateState }); await reader.initialize(); await reader.begin();
+  const loaded = await reader.loadState(); await reader.rollback();
+  assert.deepEqual(loaded.auditLogs.slice(0, 3).map(row => row.id), ['log-new', 'log-49', 'log-48']); assert.equal(loaded.auditLogs.length, 51);
+});
+
+test('a database stored in the old log layout is rewritten once and keeps its order', async () => {
+  const pool = new FakePool(), { store } = await setup(pool);
+  // Old layout: ordinal = array position, and no layout marker.
+  pool.state.records.set(key('auditLogs', 0), { collection: 'auditLogs', ordinal: 0, entity_id: 'newest', user_id: null, workspace_id: null, project_id: null, department_id: null, payload: { id: 'newest' } });
+  pool.state.records.set(key('auditLogs', 1), { collection: 'auditLogs', ordinal: 1, entity_id: 'oldest', user_id: null, workspace_id: null, project_id: null, department_id: null, payload: { id: 'oldest' } });
+  for (const [ordinal, id] of [[0, 'newest'], [1, 'oldest']]) pool.state.entities.set(key('auditLogs', id), { collection: 'auditLogs', entity_id: id, ordinal });
+  await store.begin(); const state = await store.loadState();
+  assert.deepEqual(state.auditLogs.map(row => row.id), ['newest', 'oldest']);
+  state.users.push({ id: 'user-a' }); await store.saveState(state); await store.commit();
+  assert.ok(pool.state.metadata.has('newest_first_ordinals_v1'));
+  assert.equal(pool.state.records.get(key('auditLogs', 1)).payload.id, 'newest');
+  const reader = new PostgresStore({ pool, validateState }); await reader.initialize(); await reader.begin();
+  assert.deepEqual((await reader.loadState()).auditLogs.map(row => row.id), ['newest', 'oldest']); await reader.rollback();
+});

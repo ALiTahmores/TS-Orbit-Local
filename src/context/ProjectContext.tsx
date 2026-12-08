@@ -1,10 +1,11 @@
 import {useCollaboration} from '../hooks/useCollaboration';
-import { uploadAsset } from '../lib/assets';
 import {commitPortalChange} from '../lib/portal';
-import { taskTransport, taskStatus, assignedIds } from '../lib/domain';
+import { taskTransport, taskStatus } from '../lib/domain';
 import { apiFetch,getApiIdentity } from '../lib/api';
 import React, { createContext, useContext, useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
 import { getSocket, disconnectSocket } from '../lib/socket';
+import { coalescedRefresh } from '../lib/coalesce';
+import type { ChecklistPhase, TeamChecklist } from '../lib/teamRoadmaps';
 import { notifyStandaloneMode, ApiError, reportApiError, setApiIdentity, clearCredential, clearBusinessCaches, redactClientLog, getAuthHeaders as sharedAuthHeaders } from '../lib/api';
 import { 
   Project, 
@@ -20,39 +21,24 @@ import {
   AppNotification,
   ApiLog,
   TaskStatus,
-  TaskPriority,
-  DepartmentKey,
   WordPressSyncData,
   TriggerType,
-  AutomationCondition,
   AutomationAction,
   AutomationRule,
   AutomationLog,
   ActivityLog,
-  ActivityIntelMetrics,
-  ReadinessScoreCategory,
   DynamicModule,
   User,
   Workspace,
   DepartmentReport,
-  Report,
-  NotificationItem,
   ToastAction
 } from '../types';
-import { canUserAccessProject, canUserAccessNotification } from '../utils/helpers';
+import { canUserAccessNotification } from '../utils/helpers';
 import { 
   INITIAL_PROJECTS, 
   INITIAL_TEAM_MEMBERS, 
   INITIAL_TASKS, 
-  INITIAL_CLIENTS, 
-  INITIAL_WP_CHECKLIST, 
-  INITIAL_SEO_CHECKLIST, 
-  INITIAL_CONTENT_CENTER, 
-  INITIAL_QA_BUGS, 
-  INITIAL_FILES, 
-  INITIAL_WP_SITES,
-  INITIAL_AUTOMATION_RULES,
-  INITIAL_AUTOMATION_LOGS
+  INITIAL_CLIENTS
 } from '../data/mockData';
 import { INITIAL_USERS, INITIAL_WORKSPACES } from '../services/db';
 import { Locale, getTranslation } from '../lib/i18n';
@@ -78,7 +64,6 @@ interface ProjectContextType {
   tasks: Task[];
   teamMembers: TeamMember[];
   clients: Client[];
-  wpChecklist: WordPressChecklistItem[];
   seoChecklist: SeoChecklistItem[];
   contentCenter: ContentItem[];
   qaBugs: QaBug[];
@@ -104,63 +89,47 @@ interface ProjectContextType {
   // Loading & Operations state
   isLoaded: boolean;
   isLoading: boolean;
-  operationStatus: 'idle' | 'success' | 'error' | 'loading';
-  setOperationStatus: (status: 'idle' | 'success' | 'error' | 'loading') => void;
   
   // Global search
-  globalSearchQuery: string;
-  setGlobalSearchQuery: (query: string) => void;
 
   // Real "API-Ready" Mutations
   deleteProject: (projectId: string) => Promise<void>;
-  resetDatabaseToZero: () => void;
   createProject: (title: string, description: string, budget?: string, deadline?: string, clientName?: string, websiteUrl?: string, teamLead?: string, isBudgetConfidential?: boolean, extraData?: { teamLeadId?: string; assignedMemberIds?: string[]; assignedTeamIds?: string[]; createdById?: string }) => Promise<void>;
   updateProject: (projectId: string, updates: Partial<Project>) => Promise<void>;
   setChecklistStep: (projectId: string, checklistId: string, stepId: string, completed: boolean) => Promise<void>;
-  addProjectChecklist: (projectId: string, teamId: string) => Promise<void>;
+  addProjectChecklist: (projectId: string, teamId: string) => Promise<TeamChecklist>;
   removeProjectChecklist: (projectId: string, checklistId: string) => Promise<void>;
+  /** Saves a project's edited roadmap copy; shown at once and replaced by the server's copy on failure. */
+  updateProjectChecklist: (projectId: string, checklistId: string, phases: ChecklistPhase[]) => Promise<void>;
   createTask: (task: Omit<Task, 'id'>) => Promise<void>;
   updateTaskStatus: (taskId: string, status: TaskStatus) => Promise<void>;
   updateTask: (taskId: string, updates: Partial<Task>) => Promise<Task>;
   addTaskComment: (taskId: string, content: string) => Promise<void>;
   addTaskTimeEntry: (taskId: string, hours: number, note: string) => Promise<void>;
   deleteTask: (taskId: string) => Promise<void>;
-  addTeamMember: (memberData: Omit<TeamMember, 'id'> & { id?: string }) => Promise<TeamMember>;
   
   // WordPress checklist actions
-  updateWpChecklistItem: (itemId: string, updates: Partial<WordPressChecklistItem>) => Promise<void>;
   
   // SEO checklist actions
   updateSeoChecklistItem: (itemId: string, updates: Partial<SeoChecklistItem>) => Promise<void>;
   
   // Content actions
-  updateContentStatus: (contentId: string, status: ContentItem['status'], approval?: ContentItem['approvalStatus']) => Promise<void>;
   createContentItem: (item: Omit<ContentItem, 'id'>) => Promise<void>;
   
   // QA actions
   createQaBug: (bug: Omit<QaBug, 'id' | 'dateLogged'>) => Promise<void>;
-  updateQaBugStatus: (bugId: string, status: QaBug['status']) => Promise<void>;
   
   // File upload simulation
-  uploadFile: (input: {file:File;name?:string;projectId?:string;category?:string;tag?:string}) => Promise<void>;
   deleteFileAsset: (fileId: string) => Promise<void>;
   
   // Client portal functions
-  submitClientFeedback: (clientId: string, feedbackContent: string) => Promise<void>;
-  approveClientFeedback: (clientId: string, feedbackId: string) => Promise<void>;
   toggleClientPortal: (projectId: string, enabled: boolean) => Promise<void>;
   regenerateClientToken: (projectId: string) => Promise<string>;
   saveProjectPortal: (projectId:string,method:'PUT'|'POST'|'DELETE',path:'/portal'|'/portal-token',body?:unknown)=>Promise<Project>;
-  addClientFeedback: (projectId: string, feedback: Omit<ClientFeedback, 'id' | 'createdAt'>) => Promise<void>;
   updateFeedbackStatus: (projectId: string, feedbackId: string, status: ClientFeedback['status']) => Promise<void>;
   deleteFeedback: (projectId: string, feedbackId: string) => Promise<void>;
   
   // WordPress Site Actions
-  activateProject: (projectId: string) => Promise<boolean>;
-  syncWordPressSite: (projectId: string) => Promise<void>;
-  registerWordPressSite: (siteData: any) => Promise<void>;
-  disconnectWordPressSite: (projectId: string) => Promise<void>;
-  triggerWebhookMock: (siteUrl: string, event: string, payload: any) => Promise<void>;
   wpLogs: any[];
   wpWebhooks: any[];
 
@@ -171,9 +140,6 @@ interface ProjectContextType {
   toggleAutomationRule: (ruleId: string) => void;
   deleteAutomationRule: (ruleId: string) => void;
   runAutomationEngine: (trigger: TriggerType, contextData?: any) => Promise<void>;
-  autoGenerateProjectTasks: (projectId: string) => Promise<void>;
-  generateClientNotificationSim: (type: 'milestone' | 'approval' | 'connect' | 'launch' | 'delay', message: string) => void;
-  generateReportSim: (reportingPeriod: 'weekly' | 'monthly' | 'project' | 'performance') => any;
 
   // Enterprise Collaboration / Chat System State & Operations
   hasEarlierMessages:boolean;
@@ -211,12 +177,8 @@ interface ProjectContextType {
   typingInConversation: (convId: string, isTyping: boolean) => void;
 
   // Activity Intelligence & Metrics
-  activityIntel: ActivityIntelMetrics;
-  readinessScoreCategory: ReadinessScoreCategory;
 
   // Clear API logs or trigger manual test requests
-  clearLogs: () => void;
-  triggerManualMockRequest: (method: 'GET' | 'POST' | 'PUT' | 'DELETE', endpoint: string, payload?: any) => Promise<any>;
 
   // Notification Operations
   markNotificationAsRead: (id: string) => Promise<void>;
@@ -233,14 +195,12 @@ interface ProjectContextType {
   login: (identifier: string, password: string) => Promise<boolean>;
   register: (email: string, password: string, name: string, phone: string, role?: string, username?: string) => Promise<any>;
   logout: () => Promise<void>;
-  isSystemAdmin: boolean;
   updateProfile: (name: string, phone: string, avatar?: string, bio?: string, email?: string, jobTitle?: string, currentPassword?: string) => Promise<boolean>;
   updateUserRole: (targetUserId: string, newRole: string) => Promise<{ success: boolean; message?: string }>;
   getRoleLabel: (role: string) => string;
 
   // Dynamic tabs/modules settings
   activeModules: DynamicModule[];
-  setActiveModules: React.Dispatch<React.SetStateAction<DynamicModule[]>>;
   addCustomModule: (name: string, icon: string, accessRoles: string[], customContent?: string) => void;
   removeModule: (id: string) => void;
   updateModule: (id: string, updates: Partial<DynamicModule>) => void;
@@ -294,26 +254,21 @@ interface ProjectContextType {
 
   // Multi-tenant, Enterprise Persistence & Toast Sync Exposes
   users: User[];
-  setUsers: React.Dispatch<React.SetStateAction<User[]>>;
   workspaces: Workspace[];
   setWorkspaces: React.Dispatch<React.SetStateAction<Workspace[]>>;
   activeWorkspaceId: string;
   setActiveWorkspaceId: (id: string) => void;
   reports: DepartmentReport[];
-  setReports: React.Dispatch<React.SetStateAction<DepartmentReport[]>>;
   hasPendingSync: boolean;
   setHasPendingSync: (pending: boolean) => void;
   performSilentSync: () => Promise<void>;
   activeToast: ToastAction | null;
   setActiveToast: (toast: ToastAction | null) => void;
-  showToast: (toast: ToastAction) => void;
-  activeView: string;
   setActiveView: (view: string) => void;
   toastMessage: { title: string; type: 'success' | 'info' | 'error'; description?: string } | null;
   setToastMessage: (msg: { title: string; type: 'success' | 'info' | 'error'; description?: string } | null) => void;
   triggerSuccessEvent: (title: string, desc?: string) => void;
   addProject: (newProject: Project) => Promise<void>;
-  addTask: (newTask: Task) => void;
 }
 
 export const NULL_PROJECT: Project = {
@@ -433,30 +388,6 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setCurrentUser((u:any)=>u ? {...u,role,workspaceRole:role} : u);
   };
 
-  const addTeamMember = async (memberData: Omit<TeamMember, 'id'> & { id?: string }): Promise<TeamMember> => {
-    const newMember: TeamMember = {
-      id: memberData.id || `tm_${Date.now()}`,
-      name: memberData.name,
-      role: memberData.role || 'عضو تیم',
-      department: memberData.department || 'wp_dev',
-      avatar: memberData.avatar || '/avatars/avatar-7.svg',
-      taskCount: memberData.taskCount || 0,
-      completedCount: memberData.completedCount || 0,
-      status: memberData.status || 'online',
-      rating: memberData.rating || 9.5,
-      email: memberData.email,
-      phone: memberData.phone,
-      hourlyRate: memberData.hourlyRate,
-      skills: memberData.skills
-    };
-
-    setTeamMembers(prev => {
-      const updated = [newMember, ...prev];
-      return updated;
-    });
-
-    return newMember;
-  };
 
   // Phase 6 - Dynamic Org & Module Builder States with Lazy Initializers
   const [departments, setDepartments] = useState<any[]>(() => {
@@ -1054,41 +985,6 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return () => { cancelled = true; if (timer) clearTimeout(timer); };
   }, [sessionAttempt]);
 
-  // Tehran Timezone Jalali Date Formatting Helper
-  const getTehranJalaliFormattedDateTime = () => {
-    try {
-      const now = new Date();
-      const formatter = new Intl.DateTimeFormat('fa-IR-u-ca-persian', {
-        timeZone: 'Asia/Tehran',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false
-      });
-      const parts = formatter.formatToParts(now);
-      let year = '', month = '', day = '', hour = '', minute = '';
-      for (const p of parts) {
-        if (p.type === 'year') year = p.value;
-        if (p.type === 'month') month = p.value;
-        if (p.type === 'day') day = p.value;
-        if (p.type === 'hour') hour = p.value;
-        if (p.type === 'minute') minute = p.value;
-      }
-      const dateStr = `${year}/${month}/${day}`;
-      const timeStr = `${hour}:${minute}`;
-      return { dateStr, timeStr };
-    } catch (e) {
-      if (e instanceof ApiError) { setOperationStatus('error'); setIsLoading(false); throw e; }
-
-      const now = new Date();
-      return {
-        dateStr: `${now.getFullYear()}/${now.getMonth() + 1}/${now.getDate()}`,
-        timeStr: `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
-      };
-    }
-  };
 
   // Setup Socket.IO Real-time Connection
   useEffect(() => {
@@ -1097,7 +993,10 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
     if (!socket) return;
     socketRef.current = socket;
 
-    const onTaskDomain = () => { void refreshTaskDomain().catch(reportApiError); };
+    // Every write announces both tasks and projects; a burst of writes becomes
+    // one refresh plus one trailing refresh instead of a full reload per event.
+    const taskDomain = coalescedRefresh(() => refreshTaskDomain().catch(reportApiError));
+    const onTaskDomain = () => taskDomain.request();
     const onOrgDomain = () => { void fetchOrgData(); };
     const onPresence = () => { void fetchTeamMembers(); };
     const onWpSites = (updatedSites: WordPressSyncData[]) => {
@@ -1125,6 +1024,7 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
       socket.off('wp_logs_updated', onWpLogs);
       socket.off('wp_webhooks_updated', onWpWebhooks);
       socket.off('online_status',onPresence);socket.off('connect',onReconnect);
+      taskDomain.cancel();
     };
   }, [isAuthenticated,currentUser?.id,activeWorkspaceId]);
 
@@ -1441,16 +1341,6 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
-  const resetDatabaseToZero = () => {
-    clearBusinessCaches();clearPrivateState();
-    void refreshAllData();
-  };
-  const simulateDelay = async (ms = 400) => {
-    setIsLoading(true);
-    setOperationStatus('loading');
-    await new Promise(resolve => setTimeout(resolve, ms));
-    setIsLoading(false);
-  };
 
   // Server responses are the source of truth for task, comment and progress totals.
   const refreshTaskDomain = async () => {
@@ -1470,10 +1360,19 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
     catch (error) { await refreshTaskDomain().catch(() => {}); throw error; }
   };
   const addProjectChecklist = async (projectId: string, teamId: string) => {
-    await apiFetch(`/api/projects/${encodeURIComponent(projectId)}/checklists`, { method: 'POST', body: JSON.stringify({ teamId }) }); await refreshTaskDomain();
+    const response = await apiFetch(`/api/projects/${encodeURIComponent(projectId)}/checklists`, { method: 'POST', body: JSON.stringify({ teamId }) });
+    const saved: TeamChecklist = await response.json(); await refreshTaskDomain(); return saved;
   };
   const removeProjectChecklist = async (projectId: string, checklistId: string) => {
     await apiFetch(`/api/projects/${encodeURIComponent(projectId)}/checklists/${encodeURIComponent(checklistId)}`, { method: 'DELETE' }); await refreshTaskDomain();
+  };
+  const updateProjectChecklist = async (projectId: string, checklistId: string, phases: ChecklistPhase[]) => {
+    const edit = (project: Project): Project => project.id !== projectId ? project : { ...project, teamChecklists: (project.teamChecklists || []).map(list => list.id !== checklistId ? list : { ...list, phases }) };
+    setProjects(previous => previous.map(edit)); setSelectedProjectState(previous => previous ? edit(previous) : previous);
+    const body = { phases: phases.map(phase => ({ id: phase.id, title: phase.title, description: phase.description || '', position: phase.position || null,
+      steps: phase.steps.map(step => ({ id: step.id, title: step.title, required: step.required !== false })) })) };
+    try { await apiFetch(`/api/projects/${encodeURIComponent(projectId)}/checklists/${encodeURIComponent(checklistId)}`, { method: 'PUT', body: JSON.stringify(body) }); }
+    catch (error) { await refreshTaskDomain().catch(() => {}); throw error; }
   };
   const taskMutation = async (path:string,method:string,body?:any) => {
     setIsLoading(true); setOperationStatus('loading');
@@ -1488,49 +1387,12 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
     await taskMutation('/api/tasks','POST',taskTransport(input));
     triggerSuccessEvent('وظیفه جدید ذخیره شد',input.title);
   };
-  const addTask = async (input:Task) => { await createTask(input); };
   const updateTaskStatus = async (id:string,status:TaskStatus) => { await taskMutation('/api/tasks/'+id+'/status','PUT',{status:taskStatus(status)}); };
   const updateTask = async (id:string,updates:Partial<Task>) => taskMutation('/api/tasks/'+id,'PUT',taskTransport(updates));
   const deleteTask = async (id:string) => { await taskMutation('/api/tasks/'+id,'DELETE'); };
   const addTaskComment = async (id:string,content:string) => { await taskMutation('/api/tasks/'+id+'/comments','POST',{content}); };
   const addTaskTimeEntry = async (id:string,hours:number,note:string) => { await taskMutation('/api/tasks/'+id+'/time-entries','POST',{hours,note}); };
 
-  // 2. WordPress Checklist Mutations
-  const updateWpChecklistItem = async (itemId: string, updates: Partial<WordPressChecklistItem>) => {
-    setIsLoading(true);
-    setOperationStatus('loading');
-    try {
-      const token = localStorage.getItem('token');
-      const res = await apiFetch(`/api/wordpress-checklist/${itemId}`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': token ? `Bearer ${token}` : ''
-        },
-        body: JSON.stringify(updates)
-      });
-      if (!res.ok) throw new Error('Failed to update WordPress checklist');
-      const updatedItem = await res.json();
-
-      setWpChecklist(prev => {
-        const idx = prev.findIndex(item => item.id === itemId);
-        if (idx < 0) return prev;
-        const list = [...prev];
-        list[idx] = updatedItem;
-        return list;
-      });
-      logApiAction('PUT', `/api/wordpress-checklist/${itemId}`, 200, updatedItem, updates);
-      setOperationStatus('success');
-    } catch (err: any) {
-      if (err instanceof ApiError) { setOperationStatus('error'); setIsLoading(false); throw err; }
-
-      setOperationStatus('error');
-      logApiAction('PUT', `/api/wordpress-checklist/${itemId}`, 500, { error: err.message }, updates);
-      throw err;
-    } finally {
-      setIsLoading(false);
-    }
-  };
 
   // 3. SEO Checklist Mutations
   const updateSeoChecklistItem = async (itemId: string, updates: Partial<SeoChecklistItem>) => {
@@ -1569,39 +1431,6 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
-  // 4. Content Center Mutations
-  const updateContentStatus = async (contentId: string, status: ContentItem['status'], approval?: ContentItem['approvalStatus']) => {
-    setIsLoading(true);
-    setOperationStatus('loading');
-    try {
-      const res = await apiFetch(`/api/content-center/${contentId}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status, approvalStatus: approval })
-      });
-      if (!res.ok) throw new Error('Failed to update content status');
-      const updatedItem = await res.json();
-
-      setContentCenter(prev => {
-        const idx = prev.findIndex(c => c.id === contentId);
-        if (idx < 0) return prev;
-        
-        const list = [...prev];
-        list[idx] = updatedItem;
-        return list;
-      });
-      logApiAction('PUT', `/api/content-center/${contentId}`, 200, updatedItem, { status, approval });
-      setOperationStatus('success');
-    } catch (err: any) {
-      if (err instanceof ApiError) { setOperationStatus('error'); setIsLoading(false); throw err; }
-
-      setOperationStatus('error');
-      logApiAction('PUT', `/api/content-center/${contentId}`, 500, { error: err.message }, { status, approval });
-      throw err;
-    } finally {
-      setIsLoading(false);
-    }
-  };
 
   const createContentItem = async (itemInput: Omit<ContentItem, 'id'>) => {
     setIsLoading(true);
@@ -1656,37 +1485,6 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
-  const updateQaBugStatus = async (bugId: string, status: QaBug['status']) => {
-    setIsLoading(true);
-    setOperationStatus('loading');
-    try {
-      const res = await apiFetch(`/api/qa-bugs/${bugId}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status })
-      });
-      if (!res.ok) throw new Error('Failed to update bug status');
-      const updatedBug = await res.json();
-
-      setQaBugs(prev => {
-        const idx = prev.findIndex(b => b.id === bugId);
-        if (idx < 0) return prev;
-        const list = [...prev];
-        list[idx] = updatedBug;
-        return list;
-      });
-      logApiAction('PUT', `/api/qa-bugs/${bugId}`, 200, updatedBug, { status });
-      setOperationStatus('success');
-    } catch (err: any) {
-      if (err instanceof ApiError) { setOperationStatus('error'); setIsLoading(false); throw err; }
-
-      setOperationStatus('error');
-      logApiAction('PUT', `/api/qa-bugs/${bugId}`, 500, { error: err.message }, { status });
-      throw err;
-    } finally {
-      setIsLoading(false);
-    }
-  };
 
   // Persisted assets and feedback are shared by every view.
   const fileFetchSequence=useRef(0);
@@ -1694,11 +1492,8 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const requireAssetIdentity=(identity:string)=>{if(identity!==assetIdentity())throw new ApiError(0,'STALE_REQUEST','نشست یا فضای کاری تغییر کرده است.');};
   const fetchFiles = async()=>{const identity=assetIdentity(),sequence=++fileFetchSequence.current;const response=await apiFetch('/api/files');const files=await response.json();requireAssetIdentity(identity);if(sequence===fileFetchSequence.current)setFiles(files);};
   useEffect(()=>{fileFetchSequence.current++;if(!isAuthenticated||!activeWorkspaceId)return;const loadedAt=Date.now();void fetchFiles().catch(()=>{});const refresh=()=>{void fetchFiles().catch(()=>{});};const reconnect=()=>{if(Date.now()-loadedAt>5000)refresh();};window.addEventListener('orbit:assets-updated',refresh);const socket=getSocket();socket?.on('app_files_updated',refresh);socket?.on('connect',reconnect);return()=>{fileFetchSequence.current++;window.removeEventListener('orbit:assets-updated',refresh);socket?.off('app_files_updated',refresh);socket?.off('connect',reconnect);};},[isAuthenticated,currentUser?.id,activeWorkspaceId]);
-  const uploadFile = async(input:any)=>{if(!(input.file instanceof Blob))throw new Error('یک فایل انتخاب کنید.');const identity=assetIdentity();await uploadAsset(input.file,{name:input.name,projectId:input.projectId || (selectedProject?.id!=='no_project'?selectedProject?.id:undefined),category:input.category,tag:input.tag});requireAssetIdentity(identity);await fetchFiles();};
   const deleteFileAsset = async(id:string)=>{const identity=assetIdentity();await apiFetch('/api/files/'+encodeURIComponent(id),{method:'DELETE'});requireAssetIdentity(identity);await fetchFiles();requireAssetIdentity(identity);window.dispatchEvent(new Event('orbit:assets-updated'));};
   const refreshFeedback = async(projectId:string)=>{const identity=assetIdentity();const response=await apiFetch('/api/projects/'+encodeURIComponent(projectId)+'/feedbacks');const feedback=await response.json();requireAssetIdentity(identity);setProjects(previous=>previous.map(project=>project.id===projectId?{...project,clientFeedbacks:feedback}:project));setSelectedProjectState(previous=>previous.id===projectId?{...previous,clientFeedbacks:feedback}:previous);return feedback;};
-  const submitClientFeedback = async(clientId:string,feedbackContent:string)=>{const identity=assetIdentity();await apiFetch('/api/client-feedback',{method:'POST',body:JSON.stringify({clientId,feedbackContent})});requireAssetIdentity(identity);await fetchProjects();};
-  const approveClientFeedback = async(projectId:string,feedbackId:string)=>{const identity=assetIdentity();await apiFetch('/api/projects/'+encodeURIComponent(projectId)+'/feedbacks/'+encodeURIComponent(feedbackId)+'/status',{method:'PUT',body:JSON.stringify({status:'approved'})});requireAssetIdentity(identity);await refreshFeedback(projectId);};
   const saveProjectPortal=async(projectId:string,method:'PUT'|'POST'|'DELETE',path:'/portal'|'/portal-token',body?:unknown):Promise<Project>=>commitPortalChange(projectId,method,path,body,saved=>{
     projectFetchSequence.current++;
     setProjects(previous=>previous.map(project=>project.id===projectId?{...project,...saved}:project));
@@ -1706,7 +1501,6 @@ export const ProjectProvider: React.FC<{ children: React.ReactNode }> = ({ child
   });
   const toggleClientPortal = async(projectId:string,enabled:boolean)=>{await saveProjectPortal(projectId,'PUT','/portal',{enabled});await fetchProjects();};
   const regenerateClientToken = async(projectId:string)=>{const identity=assetIdentity();const saved=await saveProjectPortal(projectId,'POST','/portal-token',{});await fetchProjects();requireAssetIdentity(identity);return saved.portalToken||saved.clientPortalToken;};
-  const addClientFeedback = async(projectId:string,input:any)=>{const identity=assetIdentity();await apiFetch('/api/projects/'+encodeURIComponent(projectId)+'/feedbacks',{method:'POST',body:JSON.stringify({message:input.message,category:input.category,attachments:input.attachments || []})});requireAssetIdentity(identity);await refreshFeedback(projectId);};
   const updateFeedbackStatus = async(projectId:string,feedbackId:string,status:ClientFeedback['status'])=>{const identity=assetIdentity();await apiFetch('/api/projects/'+encodeURIComponent(projectId)+'/feedbacks/'+encodeURIComponent(feedbackId)+'/status',{method:'PUT',body:JSON.stringify({status})});requireAssetIdentity(identity);await refreshFeedback(projectId);};
   const deleteFeedback = async(projectId:string,feedbackId:string)=>{const identity=assetIdentity();await apiFetch('/api/projects/'+encodeURIComponent(projectId)+'/feedbacks/'+encodeURIComponent(feedbackId),{method:'DELETE'});requireAssetIdentity(identity);await refreshFeedback(projectId);};
 
@@ -1845,176 +1639,11 @@ triggerSuccessEvent(
     }
   };
 
-  const activateProject = async (projectId: string) => {
-    setIsLoading(true);
-    setOperationStatus('loading');
-    try {
-      const res = await apiFetch(`/api/projects/${projectId}/activate`, {
-        method: 'PUT'
-      });
-      if (!res.ok) throw new Error("Failed to activate project");
-      const data = await res.json();
-      const updatedProj = data.project;
 
-      setProjects(prev => prev.map(p => p.id === projectId ? updatedProj : p));
-      setSelectedProject(updatedProj);
-      setOperationStatus('success');
-      addNotification(
-        "پروژه با موفقیت فعال شد",
-        `پروژه فعال گردید و پیشخوان آماده ردیابی است.`,
-        "project_updated"
-      );
-      return true;
-    } catch (err) {
-      if (err instanceof ApiError) { setOperationStatus('error'); setIsLoading(false); throw err; }
 
-      console.error(err);
-      setOperationStatus('error');
-      return false;
-    } finally {
-      setIsLoading(false);
-    }
-  };
 
-  const syncWordPressSite = async (projectId: string) => {
-    setIsLoading(true);
-    setOperationStatus('loading');
-    try {
-      const res = await apiFetch('/api/sites/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ projectId })
-      });
-      if (!res.ok) throw new Error("Sync operation rejected");
-      const data = await res.json();
-      logApiAction('POST', '/api/sites/sync', 200, data, { projectId });
-      setOperationStatus('success');
 
-      // Trigger automatic sync rules simulation
-      const siteName = data?.siteName || "آریا تجارت";
-      const siteUrl = data?.siteUrl || "https://arya-commerce.ir";
-      await runAutomationEngine('seo_activated', { status: "active", siteName, siteUrl });
-      await runAutomationEngine('ssl_activated', { status: true, siteName, siteUrl });
-    } catch (err) {
-      if (err instanceof ApiError) { setOperationStatus('error'); setIsLoading(false); throw err; }
 
-      console.error(err);
-      setOperationStatus('error');
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const registerWordPressSite = async (siteInput: any) => {
-    setIsLoading(true);
-    setOperationStatus('loading');
-    try {
-      const payload = {
-        projectId: siteInput.projectId || selectedProject.id,
-        siteUrl: siteInput.url || siteInput.siteUrl || "",
-        siteName: siteInput.name || siteInput.siteName || "",
-        wpVersion: siteInput.coreVersion || "6.5.3",
-        themeName: siteInput.activeTheme || "Flatsome",
-        themeVersion: "3.18.3",
-        serverType: "Nginx",
-        sslStatus: "فعال"
-      };
-      const res = await apiFetch('/api/sites/connect', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      if (!res.ok) throw new Error("Registration failed");
-      const data = await res.json();
-      logApiAction('POST', '/api/sites/connect', 201, data, payload);
-      setOperationStatus('success');
-
-      // Do not auto-generate mock tasks/checklists on connection. State remains empty for manual setup.
-      const connectedProjId = payload.projectId;
-      logApiAction('POST', '/api/sites/connect', 201, data, payload);
-      setOperationStatus('success');
-    } catch (err) {
-      if (err instanceof ApiError) { setOperationStatus('error'); setIsLoading(false); throw err; }
-
-      console.error(err);
-      setOperationStatus('error');
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const disconnectWordPressSite = async (projectId: string) => {
-    setIsLoading(true);
-    setOperationStatus('loading');
-    try {
-      const res = await apiFetch('/api/sites/disconnect', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ projectId })
-      });
-      if (!res.ok) throw new Error("Disconnect request failed");
-      const data = await res.json();
-      logApiAction('POST', '/api/sites/disconnect', 200, data, { projectId });
-      setOperationStatus('success');
-    } catch (err) {
-      if (err instanceof ApiError) { setOperationStatus('error'); setIsLoading(false); throw err; }
-
-      console.error(err);
-      setOperationStatus('error');
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const triggerWebhookMock = async (siteUrl: string, event: string, payload: any) => {
-    setIsLoading(true);
-    setOperationStatus('loading');
-    try {
-      const res = await apiFetch('/api/sites/webhook', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ siteUrl, event, payload })
-      });
-      if (!res.ok) throw new Error("Webhook trigger failed");
-      const data = await res.json();
-      logApiAction('POST', '/api/sites/webhook', 200, data, { siteUrl, event, payload });
-      setOperationStatus('success');
-
-      // Detect and run respective automation triggers
-      let triggerType: TriggerType | null = null;
-      if (event === 'page_published' || event === 'page_created') {
-        triggerType = 'page_published';
-      } else if (event === 'plugin_installed' || event === 'plugin_activated') {
-        triggerType = 'plugin_installed';
-      } else if (event === 'product_added' || event === 'product_created') {
-        triggerType = 'product_count_gt';
-      }
-
-      if (triggerType) {
-        await runAutomationEngine(triggerType, payload);
-      }
-    } catch (err) {
-      if (err instanceof ApiError) { setOperationStatus('error'); setIsLoading(false); throw err; }
-
-      console.error(err);
-      setOperationStatus('error');
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  // 9. Custom Mock Console endpoint triggers
-  const triggerManualMockRequest = async (method: 'GET' | 'POST' | 'PUT' | 'DELETE', endpoint: string, payload?: any) => {
-    if(!endpoint.startsWith('/api/')||endpoint.startsWith('//'))throw new ApiError(422,'INVALID_ENDPOINT','تنها مسیرهای API محلی مجاز هستند.');
-    setIsLoading(true);setOperationStatus('loading');
-    try{
-      const response=await apiFetch(endpoint,{method,...(method==='GET'?{}:{body:JSON.stringify(payload || {})})});
-      const data=await response.json();
-      logApiAction(method,endpoint,response.status,data,payload);
-      setOperationStatus('success');return data;
-    } catch(error){setOperationStatus('error');throw error;}
-    finally{setIsLoading(false);}
-  };
   // --- AUTOMATION ENGINE AND SCORING GETTERS ---
 
   // Create automation rule
@@ -2046,17 +1675,6 @@ triggerSuccessEvent(
     setToastMessage({title,description,type:'info'});
   };
 
-  // Helper: autoGenerateProjectTasks disabled by system rules
-  const autoGenerateProjectTasks = async (projectId: string) => {
-    setIsLoading(true);
-    await timerDelay(300);
-    setIsLoading(false);
-    addNotification(
-      "خطای خودکارسازی وظایف",
-      "سیستم خودکار تولید وظیفه غیرفعال شده است. کلیه وظایف باید به طور دستی توسط صاحب سیستم یا مدیر پروژه تعریف گردند.",
-      "deadline_warning"
-    );
-  };
 
   const timerDelay = (ms: number) => new Promise(res => setTimeout(res, ms));
 
@@ -2079,105 +1697,9 @@ triggerSuccessEvent(
     // External delivery is implemented in the integrations stage.
   };
 
-  // Reporting automation simulator
-  const generateReportSim = (reportingPeriod: 'weekly' | 'monthly' | 'project' | 'performance') => {
-    const reportId = `rep_${reportingPeriod}_${Date.now()}`;
-    const reportData = {
-      id: reportId,
-      timestamp: new Date().toLocaleDateString('fa-IR') + ' ' + new Date().toLocaleTimeString('fa-IR'),
-      period: reportingPeriod,
-      title: reportingPeriod === 'weekly' ? "گزارش هفتگی بهره‌وری کارگاه" :
-             reportingPeriod === 'monthly' ? "گزارش ماهانه عملکرد سئو و آژانس" :
-             reportingPeriod === 'project' ? "گزارش جامع وضعیت پیشرفت پروژه فعال" : "گزارش تفصیلی سرعت و عملکرد وردپرس"
-    };
-    
-    addNotification(
-      "گزارش خودکار تولید شد",
-      `سند تعاملی "${reportData.title}" با موفقیت گردآوری شد.`,
-      "file_uploaded"
-    );
 
-    logApiAction('POST', `/api/automations/reports/generate`, 201, reportData, { reportingPeriod });
-    return reportData;
-  };
 
-  // Dynamic Website Readiness Score calculation from: Content, SEO, Performance, Security, Development, QA, Launch
-  const readinessScoreCategory = React.useMemo(() => {
-    const safeContentCenter = contentCenter || [];
-    const safeSeoChecklist = seoChecklist || [];
-    const safeTasks = tasks || [];
-    const safeWpChecklist = wpChecklist || [];
-    const safeQaBugs = qaBugs || [];
 
-    const totalCont = safeContentCenter.length || 1;
-    const pubCont = safeContentCenter.filter(c => c && c.status === 'published').length;
-    const contentScore = Math.min(100, Math.round((pubCont / totalCont) * 100));
-
-    const totalSeo = safeSeoChecklist.length || 1;
-    const compSeo = safeSeoChecklist.filter(s => s && s.status === 'completed').length;
-    const seoScore = Math.min(100, Math.round((compSeo / totalSeo) * 100));
-
-    const aryaSite = (wpSites || []).find(s => s && s.projectId === 'proj_1');
-    const responseMs = aryaSite?.performanceMetrics?.responseTimeMs || 140;
-    const perfScore = Math.max(20, Math.min(100, 100 - Math.round((responseMs - 80) / 2)));
-
-    const backActive = aryaSite?.backupStatus && aryaSite.backupStatus !== 'غیرفعال';
-    const secActive = aryaSite?.securityPluginStatus && aryaSite.securityPluginStatus !== 'غیرفعال';
-    const sslActive = aryaSite?.sslStatus && aryaSite.sslStatus.includes('فعال');
-    let secScore = 20;
-    if (sslActive) secScore += 30;
-    if (secActive) secScore += 25;
-    if (backActive) secScore += 25;
-
-    const totalDevTasks = safeTasks.filter(t => t && t.department === 'wp_dev' && t.projectId === 'proj_1').length || 1;
-    const compDevTasks = safeTasks.filter(t => t && t.department === 'wp_dev' && t.status === 'completed' && t.projectId === 'proj_1').length;
-    const wpChecklistCount = safeWpChecklist.length || 1;
-    const wpChecklistComp = safeWpChecklist.filter(w => w && w.status === 'completed').length;
-    const devScore = Math.min(100, Math.round(((compDevTasks / totalDevTasks) * 60) + ((wpChecklistComp / wpChecklistCount) * 40)));
-
-    const totalBugs = safeQaBugs.length || 1;
-    const solvedBugs = safeQaBugs.filter(b => b && (b.status === 'verified' || b.status === 'resolved')).length;
-    const qaScore = Math.min(100, Math.round((solvedBugs / totalBugs) * 100));
-
-    const readyTasks = safeTasks.filter(t => t && t.projectId === 'proj_1').length || 1;
-    const compTasks = safeTasks.filter(t => t && t.projectId === 'proj_1' && t.status === 'completed').length;
-    const launchScore = Math.min(100, Math.round((compTasks / readyTasks) * 100));
-
-    return {
-      content: contentScore,
-      seo: seoScore,
-      performance: perfScore,
-      security: secScore,
-      development: devScore,
-      qa: qaScore,
-      launch: launchScore
-    };
-  }, [contentCenter, seoChecklist, wpSites, tasks, wpChecklist, qaBugs]);
-
-  const websiteReadinessScore = React.useMemo(() => {
-    const vals = Object.values(readinessScoreCategory);
-    const sum = (vals as number[]).reduce((a: number, b: number) => a + b, 0);
-    return Math.round(sum / vals.length);
-  }, [readinessScoreCategory]);
-
-  const activityIntel = React.useMemo(() => {
-    const safeTasks = tasks || [];
-    const completedTasks = safeTasks.filter(t => t && t.status === 'completed').length;
-    const totalTasksCount = safeTasks.length || 1;
-    const completionRate = Math.round((completedTasks / totalTasksCount) * 100);
-    const teamProductivity = Math.min(100, Math.max(30, completionRate + 15));
-    const taskVelocity = Math.max(1, Math.round(completedTasks / 2)) + 0.5;
-    const delayRate = Math.round((safeTasks.filter(t => t && t.projectId === 'proj_4').length / totalTasksCount) * 15);
-
-    return {
-      teamProductivity,
-      taskVelocity,
-      completionRate,
-      delayRate,
-      approvalSpeed: "۴.۲ ساعت",
-      readinessScore: websiteReadinessScore
-    };
-  }, [tasks, websiteReadinessScore]);
 
   // COMPREHENSIVE RUN AUTOMATION ENGINE
   const runAutomationEngine = async (trigger: TriggerType, contextData?: any) => {
@@ -2368,9 +1890,6 @@ triggerSuccessEvent(
     );
   };
 
-  const clearLogs = () => {
-    setApiLogs([]);
-  };
 
   const getAuthHeaders = sharedAuthHeaders;
 
@@ -2875,7 +2394,6 @@ triggerSuccessEvent(
       tasks: userScopedTasks,
       teamMembers,
       clients,
-      wpChecklist,
       seoChecklist,
       contentCenter,
       qaBugs,
@@ -2901,50 +2419,32 @@ triggerSuccessEvent(
       isLoading,
       // The workspace's projects and tasks have both arrived at least once.
       isLoaded: isLoaded && tasksLoaded,
-      operationStatus,
-      setOperationStatus,
       
-      globalSearchQuery,
-      setGlobalSearchQuery,
 
       createProject,
       updateProject,
       deleteProject,
-      resetDatabaseToZero,
-      activateProject,
       createTask,
       updateTaskStatus,
       updateTask,
       addTaskComment,
       addTaskTimeEntry,
       deleteTask,
-      addTeamMember,
       
-      updateWpChecklistItem,
       updateSeoChecklistItem,
       
-      updateContentStatus,
       createContentItem,
       
       createQaBug,
-      updateQaBugStatus,
       
-      uploadFile,
       deleteFileAsset,
       
-      submitClientFeedback,
-      approveClientFeedback,
       toggleClientPortal,
       regenerateClientToken,
       saveProjectPortal,
-      addClientFeedback,
       updateFeedbackStatus,
       deleteFeedback,
       
-      syncWordPressSite,
-      registerWordPressSite,
-      disconnectWordPressSite,
-      triggerWebhookMock,
 
       automationRules,
       automationLogs,
@@ -2952,9 +2452,6 @@ triggerSuccessEvent(
       toggleAutomationRule,
       deleteAutomationRule,
       runAutomationEngine,
-      autoGenerateProjectTasks,
-      generateClientNotificationSim,
-      generateReportSim,
 
       ...collaboration,
       // Chat fields
@@ -2980,11 +2477,7 @@ triggerSuccessEvent(
       closeConversation,
       markConversationRead,
       typingInConversation,
-      activityIntel,
-      readinessScoreCategory,
 
-      clearLogs,
-      triggerManualMockRequest,
 
       markNotificationAsRead,
       markAllNotificationsAsRead,
@@ -2998,13 +2491,11 @@ triggerSuccessEvent(
       login,
       register,
       logout,
-      isSystemAdmin: currentUser?.systemRole === 'ADMIN',
       updateProfile,
       updateUserRole,
       getRoleLabel,
 
       activeModules,
-      setActiveModules,
       addCustomModule,
       removeModule,
       updateModule,
@@ -3038,6 +2529,7 @@ triggerSuccessEvent(
       setChecklistStep,
       addProjectChecklist,
       removeProjectChecklist,
+      updateProjectChecklist,
       deleteOrgTeam,
       updateModuleDefinition,
       generateDepartmentReport,
@@ -3050,26 +2542,21 @@ triggerSuccessEvent(
       updatePermission,
 
       users,
-      setUsers,
       workspaces,
       setWorkspaces,
       activeWorkspaceId,
       setActiveWorkspaceId,
       reports: departmentReports,
-      setReports: setDepartmentReports,
       hasPendingSync,
       setHasPendingSync,
       performSilentSync,
       activeToast,
       setActiveToast,
-      showToast,
-      activeView,
       setActiveView,
       toastMessage,
       setToastMessage,
       triggerSuccessEvent,
       addProject,
-      addTask,
 
       locale,
       isRtl: locale !== 'en',

@@ -24,7 +24,7 @@ import {
 import { Task, Project } from '../../types';
 import { completionSeries, downloadCsv, seriesToCsv } from '../../lib/taskAnalytics';
 
-const faDigits = (value: number | string) => String(value).replace(/\d/g, d => '۰۱۲۳۴۵۶۷۸۹'[Number(d)]);
+const faDigits = (value: number | string) => typeof value === 'number' ? value.toLocaleString('fa-IR', { maximumFractionDigits: 1 }) : String(value).replace(/\d/g, d => '۰۱۲۳۴۵۶۷۸۹'[Number(d)]);
 
 interface PremiumAnalyticsProps {
   tasks: Task[];

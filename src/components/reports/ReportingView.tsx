@@ -23,7 +23,8 @@ interface ReportingViewProps {
   onSubTabChange?: (tab: SubReportTab) => void;
 }
 
-const fa = (value: number | string) => String(value).replace(/\d/g, d => '۰۱۲۳۴۵۶۷۸۹'[Number(d)]);
+// Counts get Persian thousands separators; preformatted strings only get Persian digits.
+const fa = (value: number | string) => typeof value === 'number' ? value.toLocaleString('fa-IR', { maximumFractionDigits: 1 }) : String(value).replace(/\d/g, d => '۰۱۲۳۴۵۶۷۸۹'[Number(d)]);
 const TabButton: React.FC<{ active: boolean; onClick: () => void; icon: React.ElementType; label: string; badge?: number }> = ({ active, onClick, icon: Icon, label, badge }) => (
   <button
     type="button"

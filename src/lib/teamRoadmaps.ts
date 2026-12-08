@@ -15,7 +15,9 @@ export interface ChecklistStep extends RoadmapStep {
   completedByName?: string;
   completedAt?: string | null;
 }
-export interface ChecklistPhase { id: string; title: string; description?: string; steps: ChecklistStep[] }
+/** Where a phase's card sits on the project map, relative to its team's row; unset cards follow the automatic layout. */
+export interface MapPosition { x: number; y: number }
+export interface ChecklistPhase { id: string; title: string; description?: string; steps: ChecklistStep[]; position?: MapPosition | null }
 export interface TeamChecklist { id: string; teamId: string; teamName: string; color?: string; phases: ChecklistPhase[]; createdAt?: string }
 
 export interface DefaultTeam { key: string; name: string; description: string; color: string; roadmap: TeamRoadmap }

@@ -83,12 +83,13 @@ export async function exportCloudBackup(store: PostgresStore): Promise<Backup> {
     return createCloudBackup(state, revision, archives);
   } finally { await store.rollback(); }
 }
-export async function restoreCloudBackup(store: PostgresStore, input: unknown, options: { confirmEmptyRestore: boolean; confirmBlobStore?: boolean }): Promise<{ collections: Record<string, number>; revokedSessions: number }> {
+export async function restoreCloudBackup(store: PostgresStore, input: unknown, options: { confirmEmptyRestore: boolean; confirmBlobStore?: boolean; localFiles?: boolean; keepSessions?: boolean }): Promise<{ collections: Record<string, number>; revokedSessions: number }> {
   if (!options.confirmEmptyRestore) throw new Error('Restore requires --confirm-empty-restore.');
   const backup = validateCloudBackup(input);
   const blobVersions = [...backup.state.files, ...backup.state.fileVersions].filter(row => row?.storageBackend === 'vercel-blob');
   if (blobVersions.length && !options.confirmBlobStore) throw new Error('Blob bytes are not in this backup. Verify the matching private Blob store, then pass --confirm-blob-store.');
-  if ([...backup.state.files, ...backup.state.fileVersions].some(row => row?.managed && row?.storageBackend !== 'vercel-blob')) throw new Error('Local managed file bytes require a separate verified migration to Blob before cloud restore.');
+  // A self-hosted server keeps managed bytes in DATA_DIR/files; only a serverless target needs them in Blob.
+  if (!options.localFiles && [...backup.state.files, ...backup.state.fileVersions].some(row => row?.managed && row?.storageBackend !== 'vercel-blob')) throw new Error('Local managed file bytes require a separate verified migration to Blob before cloud restore.');
   await store.begin();
   try {
     const current = await store.loadState();
@@ -96,7 +97,7 @@ export async function restoreCloudBackup(store: PostgresStore, input: unknown, o
     const customizedSettings = current.settings !== undefined && canonical(current.settings) !== canonical({ theme: 'dark', require2FA: false });
     if (collectionNames.some(name => current[name].length > 0) || extensions.length || customizedSettings || (await store.transactionQuery('SELECT kind,key,payload FROM orbit_archives LIMIT 1')).rows.length) throw new Error('Restore destination is not empty; overwrite is disabled.');
     const state = structuredClone(backup.state), at = new Date().toISOString(); let revokedSessions = 0;
-    for (const session of state.userSessions) if (session.status === 'active') { session.status = 'revoked'; session.revokedAt = at; session.revokeReason = 'cloud_backup_restore'; revokedSessions++; }
+    if (!options.keepSessions) for (const session of state.userSessions) if (session.status === 'active') { session.status = 'revoked'; session.revokedAt = at; session.revokeReason = 'cloud_backup_restore'; revokedSessions++; }
     await store.saveState(state);
     for (const archive of backup.archives) await store.putArchive(archive.kind, archive.key, archive.payload);
     // No source signing key, delivery cursor, rate limit, or presence lease is
@@ -128,7 +129,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
   try {
     await store.initialize();
     if (command === 'export') { const data = await exportCloudBackup(store); writePrivateBackup(String(flags.get('--out')), data, config.rootDir); console.log(JSON.stringify({ exported: true, schemaVersion: data.schemaVersion, revision: data.sourceRevision, warning: NOTICE })); }
-    else if (command === 'restore') console.log(JSON.stringify(await restoreCloudBackup(store, backup, { confirmEmptyRestore: true, confirmBlobStore: flags.has('--confirm-blob-store') })));
+    else if (command === 'restore') console.log(JSON.stringify(await restoreCloudBackup(store, backup, { confirmEmptyRestore: true, confirmBlobStore: flags.has('--confirm-blob-store'), localFiles: !config.serverless })));
     else {
       await store.begin(); try { const state = await store.loadState(); console.log(JSON.stringify({ schemaVersion: CLOUD_SCHEMA_VERSION, revision: await store.getRevision(), collections: Object.fromEntries(collectionNames.map(name => [name, state[name].length])), validationIssues: validateState(state).issues.length, warning: 'Database snapshot only; Blob bytes need independent backup and verification.' })); } finally { await store.rollback(); }
     }

@@ -10,7 +10,7 @@ export interface DomainContext { scoped: ScopedState; broadcast: (event: string,
 export class Repository<T extends { id: string; [key: string]: any } = any> {
   constructor(readonly scoped: ScopedState, readonly collection: string) {}
   all(): T[] { return this.scoped.rows(this.collection); }
-  find(id: string): T | undefined { return this.all().find(row => row.id === id); }
+  find(id: string): T | undefined { return this.scoped.visibleRecord(this.collection, id); }
   require(id: string): T { const row = this.find(id); if (!row) throw new DomainError(404, 'RESOURCE_NOT_FOUND', 'منبع در این فضای کاری یافت نشد.'); return row; }
   insert(row: T): T { this.scoped.state[this.collection].push(row); return row; }
   update(id: string, changes: Partial<T>): T { const row = this.require(id); Object.assign(row, changes); return row; }

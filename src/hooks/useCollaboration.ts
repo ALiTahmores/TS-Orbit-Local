@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getSocket } from '../lib/socket';
+import { coalescedRefresh } from '../lib/coalesce';
 import { getApiIdentity } from '../lib/api';
 import { chatPath, collaborationRequest, CollaborationRequests, messageAttachmentIds, staleCollaborationError, conversationWindow } from '../lib/chat';
 export function useCollaboration(userId: string, workspaceId: string, authenticated: boolean) {
@@ -166,8 +167,11 @@ export function useCollaboration(userId: string, workspaceId: string, authentica
             void live.current.fetchMessages(selected.current.id); };
         const onPresence=()=>{void live.current.fetchChatUsers();void live.current.fetchConversations();};
         const onRequests = () => { void live.current.fetchChatRequests(); void live.current.fetchConversations(); };
-        const onNotifications = () => void live.current.fetchNotifications();
-        const onActivity = () => void live.current.fetchActivity();
+        // Bursts of change events share one read (plus one trailing read).
+        const notificationReads = coalescedRefresh(() => live.current.fetchNotifications());
+        const activityReads = coalescedRefresh(() => live.current.fetchActivity());
+        const onNotifications = () => notificationReads.request();
+        const onActivity = () => activityReads.request();
         const onTyping = (event: any) => {
             if (!event?.conversationId || event.userId === userId || !event.userId)
                 return;
@@ -193,7 +197,7 @@ export function useCollaboration(userId: string, workspaceId: string, authentica
         }
         const timer = setInterval(() => { if (!socket.connected)
             load(); }, 15000);
-        return () => { clearInterval(timer); for (const [event, handler] of Object.entries(events))
+        return () => { clearInterval(timer); notificationReads.cancel(); activityReads.cancel(); for (const [event, handler] of Object.entries(events))
             socket.off(event, handler as any); requests.current.clear(); for (const timer of typingTimers.current.values())
             clearTimeout(timer); typingTimers.current.clear(); };
     }, [authenticated, userId, workspaceId, clearCollaboration]);

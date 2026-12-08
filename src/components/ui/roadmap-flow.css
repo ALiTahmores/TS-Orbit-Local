@@ -1,0 +1,58 @@
+/* Project progress map. Colours follow the app's slate/blue tokens; dark mode via .dark. */
+.rf-root{--rf-bg:#f8fafc;--rf-card:#fff;--rf-fg:#0f172a;--rf-muted:#64748b;--rf-border:#e2e8f0;--rf-primary:#155dfc;--rf-done:#059669;--rf-active:#155dfc;--rf-todo:#94a3b8;width:100%;min-width:0;border:1px solid var(--rf-border);border-radius:20px;overflow:hidden;background:var(--rf-bg);color:var(--rf-fg);font-family:inherit;isolation:isolate}
+.dark .rf-root{--rf-bg:#0a0f1b;--rf-card:#0d121f;--rf-fg:#f1f5f9;--rf-muted:#94a3b8;--rf-border:#1e293b;--rf-done:#10b981;--rf-active:#3b82f6;--rf-todo:#475569}
+.rf-root *{box-sizing:border-box}
+.rf-canvas{position:relative;background-image:radial-gradient(color-mix(in srgb,var(--rf-muted) 30%,transparent) 1px,transparent 1px),radial-gradient(ellipse at 50% 0%,color-mix(in srgb,var(--rf-primary) 8%,transparent),transparent 70%);background-size:18px 18px,100% 100%}
+.rf-root .react-flow{background:transparent;--xy-attribution-background-color:var(--rf-card)}
+.rf-root .react-flow__attribution a{color:var(--rf-muted)}
+.rf-root .react-flow__node{background:none;border:0;padding:0;cursor:pointer}
+.rf-root .react-flow__node:focus-visible{outline:3px solid var(--rf-primary);outline-offset:6px;border-radius:18px}
+.rf-root .react-flow__handle{width:8px;height:8px;min-width:8px;min-height:8px;border:2px solid var(--rf-card);background:var(--rf-accent,var(--rf-primary));opacity:.9}
+.rf-node{width:232px;border:1px solid color-mix(in srgb,var(--rf-accent) 45%,var(--rf-border));border-radius:18px;background:var(--rf-card);color:var(--rf-fg);box-shadow:0 14px 32px -22px color-mix(in srgb,var(--rf-fg) 35%,transparent),0 0 26px -22px var(--rf-accent);text-align:right;transition:transform .15s ease,box-shadow .15s ease}
+.rf-node:hover{transform:translateY(-2px)}
+.rf-node[data-state=todo]{border-color:var(--rf-border);box-shadow:none}
+.rf-node[data-current=true]{box-shadow:0 0 0 3px color-mix(in srgb,var(--rf-accent) 22%,transparent),0 16px 34px -20px var(--rf-accent)}
+.rf-node[data-selected=true]{outline:2px solid var(--rf-primary);outline-offset:4px}
+.rf-node-head{display:flex;gap:10px;align-items:center;padding:14px 14px 11px}
+.rf-glyph{display:grid;place-items:center;flex:0 0 34px;height:34px;border-radius:11px;border:1px solid var(--rf-border);background:color-mix(in srgb,var(--rf-accent) 10%,var(--rf-card));color:var(--rf-accent)}
+.rf-node[data-state=done] .rf-glyph{background:var(--rf-done);border-color:var(--rf-done);color:#fff}
+.rf-node[data-state=todo] .rf-glyph{color:var(--rf-todo);background:transparent}
+.rf-glyph svg{width:18px;height:18px}
+.rf-node-title{min-width:0}
+.rf-node-title strong{display:block;font-size:13px;line-height:1.45;font-weight:800;overflow-wrap:anywhere}
+.rf-node-title small{display:block;margin-top:2px;font-size:10.5px;color:var(--rf-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rf-node-body{padding:10px 14px 13px;border-top:1px solid var(--rf-border)}
+.rf-meter{height:6px;border-radius:999px;background:color-mix(in srgb,var(--rf-muted) 18%,transparent);overflow:hidden}
+.rf-meter i{display:block;height:100%;border-radius:inherit;background:var(--rf-accent)}
+.rf-node[data-state=done] .rf-meter i{background:var(--rf-done)}
+.rf-node-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:9px;font-size:10.5px}
+.rf-chip{padding:2px 8px;border-radius:999px;font-weight:700;background:color-mix(in srgb,var(--rf-todo) 15%,transparent);color:var(--rf-muted)}
+.rf-node[data-state=done] .rf-chip{background:color-mix(in srgb,var(--rf-done) 14%,transparent);color:var(--rf-done)}
+.rf-node[data-state=active] .rf-chip,.rf-node[data-current=true] .rf-chip{background:color-mix(in srgb,var(--rf-active) 14%,transparent);color:var(--rf-active)}
+.rf-count{color:var(--rf-muted);font-variant-numeric:tabular-nums}
+.rf-edge-halo{fill:none;stroke:color-mix(in srgb,var(--rf-primary) 12%,transparent);stroke-width:9}
+.rf-edge{fill:none;stroke-width:2.5;stroke:var(--rf-todo)}
+.rf-link[data-state=todo] .rf-edge{stroke-dasharray:6 6;stroke-width:2}
+.rf-link[data-state=todo] .rf-edge-halo{stroke:transparent}
+.rf-edge-pulse{fill:none;stroke:var(--rf-fg);stroke-opacity:.5;stroke-width:2.5;stroke-dasharray:3 42;animation:rf-travel 5s linear infinite}
+@keyframes rf-travel{to{stroke-dashoffset:-180}}
+.rf-root[data-animated=false] .rf-edge-pulse{animation:none}
+.rf-tools{position:absolute;right:14px;bottom:14px;z-index:5;display:flex;gap:3px;padding:4px;border:1px solid var(--rf-border);border-radius:12px;background:var(--rf-card);direction:rtl}
+.rf-tools button{min-width:34px;height:32px;padding:0 9px;border:0;border-radius:8px;background:none;color:var(--rf-fg);font:inherit;font-size:11.5px;font-weight:700;cursor:pointer}
+.rf-tools button:hover{background:color-mix(in srgb,var(--rf-primary) 10%,var(--rf-card))}
+.rf-tools button:focus-visible{outline:2px solid var(--rf-primary);outline-offset:2px}
+.rf-legend{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;padding:11px 16px;border-top:1px solid var(--rf-border);background:var(--rf-card);font-size:11px;color:var(--rf-muted)}
+.rf-legend span{display:inline-flex;align-items:center;gap:6px}
+.rf-legend i{width:9px;height:9px;border-radius:50%;background:var(--rf-todo)}
+.rf-legend [data-state=done] i{background:var(--rf-done)}
+.rf-legend [data-state=active] i{background:var(--rf-active)}
+.rf-legend-hint{margin-inline-start:auto}
+@media (prefers-reduced-motion:reduce){.rf-root .rf-edge-pulse{animation:none}.rf-node{transition:none}}
+/* Editing: cards are dragged by hand and linked handle to handle. */
+.rf-root[data-editable=true] .react-flow__node{cursor:grab}
+.rf-root[data-editable=true] .react-flow__node.dragging{cursor:grabbing}
+.rf-root[data-editable=true] .react-flow__node.dragging .rf-node{transform:none;box-shadow:0 22px 44px -22px color-mix(in srgb,var(--rf-fg) 45%,transparent)}
+.rf-root[data-editable=true] .react-flow__handle{width:12px;height:12px;min-width:12px;min-height:12px;cursor:crosshair;opacity:1}
+.rf-root .react-flow__connection-path{stroke:var(--rf-primary);stroke-width:2.5;stroke-dasharray:6 5}
+.rf-node[data-selected=true]{box-shadow:0 0 0 4px color-mix(in srgb,var(--rf-primary) 22%,transparent),0 18px 36px -22px var(--rf-primary)}
+.rf-tools .rf-tool-sep{width:1px;align-self:stretch;margin:4px 2px;background:var(--rf-border)}

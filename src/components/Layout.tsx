@@ -652,6 +652,9 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
   };
 
   const isRtl = locale === 'fa';
+  const modeSwitchLabel = sidebarMode === 'personal'
+    ? (isRtl ? 'رفتن به حالت تجاری' : 'Switch to business mode')
+    : (isRtl ? 'رفتن به حالت شخصی' : 'Switch to personal mode');
   const unreadNotifsCount = (notifications || []).filter(n => n && !n.read).length;
   // Badges stay short and in the interface digits: ۹۹+ rather than 2000.
   const badgeLabel = (count: number) => count > 99 ? persianNumber(99) + '+' : persianNumber(count);
@@ -944,7 +947,8 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
               <button
                 onClick={() => handleModeToggle(sidebarMode === 'personal' ? 'business' : 'personal')}
                 className="w-8 h-8 rounded-xl bg-slate-100/70 dark:bg-white/[0.04] flex items-center justify-center text-slate-500 hover:text-[#155DFC] dark:hover:text-white hover:bg-slate-200 dark:hover:bg-white/10 transition-all cursor-pointer"
-                title={sidebarMode === 'personal' ? 'Switch to Business Mode' : 'Switch to Personal Mode'}
+                title={modeSwitchLabel}
+                aria-label={modeSwitchLabel}
               >
                 {sidebarMode === 'personal' ? (
                   <User size={13} className="text-[#155DFC]" />
@@ -1006,6 +1010,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
                                 setActiveTab('personal_tasks');
                                 setActiveSubTab(item.id);
                               }}
+                              aria-label={isMenuCollapsed ? (isRtl ? item.label.fa : item.label.en) : undefined}
                               className={`w-full group/l1 flex items-center transition-all duration-300 ease-in-out cursor-pointer text-start ${
                                 isMenuCollapsed ? 'justify-center p-1.5' : 'justify-between px-3 py-2.5'
                               } rounded-[18px] ${styles.rowClass} flex-row`}
@@ -1101,6 +1106,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
                                     handleSubTabClick(group.id, group.tabs[0].id);
                                   }
                                 }}
+                                aria-label={isMenuCollapsed ? (isRtl ? group.label.fa : group.label.en) : undefined}
                                 className={`w-full group/l1 flex items-center transition-all duration-300 ease-in-out cursor-pointer text-start ${
                                   isMenuCollapsed ? 'justify-center p-1.5' : 'justify-between px-3 py-2.5'
                                 } rounded-[18px] ${styles.rowClass} flex-row`}
